@@ -203,7 +203,7 @@ always shows the current report. Details, failure cases and caveats: [docs/MODEL
 
 | Proposal | Implementation | Reason |
 |---|---|---|
-| Scrapers for DSE, StockNow and LankaBD | `dse_data.csv` plus the official DSE Day End Archive (JSON), CSV/ZIP import, optional StockChartBD API | dse.com.bd is the primary source and returns clean JSON; the other sites were not needed |
+| Scrapers for DSE and other market websites | `dse_data.csv` plus the official DSE Day End Archive (JSON), CSV/ZIP import, optional StockChartBD API | dse.com.bd is the primary source and returns clean JSON; the other sites were not needed |
 | Hourly timeframe | Engines support `H`; no hourly source yet | No verified hourly DSE data source; the UI explains when it is unavailable |
 | XGBoost / LightGBM | scikit-learn `HistGradientBoostingClassifier` | Same model family without an extra native dependency |
 | Corporate-action adjustment | Detected from DSE's "yesterday close" reset | Cash dividends are not adjusted, because DSE does not reset the close for them |
