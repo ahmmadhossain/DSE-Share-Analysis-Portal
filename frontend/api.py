@@ -1,0 +1,84 @@
+"""Thin client for the backend API with friendly errors (used by every page)."""
+
+import os
+
+import requests
+import streamlit as st
+
+BASE = os.getenv("API_URL", "http://backend:8000").rstrip("/")
+
+
+class ApiError(Exception):
+    pass
+
+
+def call(method: str, path: str, timeout: int = 120, **kwargs):
+    try:
+        r = requests.request(method, BASE + path, timeout=timeout, **kwargs)
+    except requests.ConnectionError:
+        raise ApiError("The backend is not reachable. Check that the services are running.")
+    except requests.Timeout:
+        raise ApiError("The backend took too long to respond. Try again in a moment.")
+    if r.status_code >= 400:
+        try:
+            detail = r.json().get("detail", r.text)
+        except ValueError:
+            detail = r.text
+        raise ApiError(f"{r.status_code}: {detail}")
+    return r.json()
+
+
+def guard(fn, *args, **kwargs):
+    """Run an API call; show a readable error instead of a stack trace. Returns None on failure."""
+    try:
+        return fn(*args, **kwargs)
+    except ApiError as exc:
+        st.error(str(exc))
+        return None
+
+
+def data_status():
+    try:
+        return call("GET", "/api/v1/data/status", timeout=15)
+    except ApiError:
+        return None
+
+
+def refresh_sidebar():
+    """Sidebar block on every page: how current the DSE data is, plus a one-click refresh."""
+    s = data_status()
+    with st.sidebar:
+        st.markdown("**DSE data**")
+        if not s or not s.get("last_date"):
+            st.caption("No data loaded yet.")
+            return s
+        lag = s["days_behind"]
+        st.caption(f"Up to **{s['last_date']}** · {s['active_symbols']} active codes")
+        if s["updater"]["running"]:
+            st.info(f"Updating… {s['updater']['message']}")
+        elif lag is not None and lag > 3:
+            st.warning(f"{lag} days behind today ({s['today']}).")
+        if st.button(
+            "🔄 Refresh DSE data",
+            use_container_width=True,
+            disabled=s["updater"]["running"],
+            help="Fetch every DSE trading day since the last stored date, up to today, from www.dse.com.bd",
+        ):
+            out = guard(call, "POST", "/api/v1/data/update", json={})
+            if out:
+                st.toast("Update started. It runs in the background; this panel shows its progress.")
+                st.cache_data.clear()
+        res = s["updater"].get("last_result")
+        if res and res.get("status") == "failed":
+            st.error(f"Last update failed: {res.get('message')}")
+    return s
+
+
+def tickers_with_banner():
+    data = guard(call, "GET", "/api/v1/tickers")
+    if data and data["synthetic_rows"]:
+        st.warning(
+            f"{data['synthetic_rows']:,} price rows are synthetic, not DSE prices. Re-import dse_data.csv on the Data page.", icon="⚠️"
+        )
+    refresh_sidebar()
+    return data
