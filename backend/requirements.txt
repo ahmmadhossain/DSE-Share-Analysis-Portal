@@ -4,3 +4,4 @@ python-multipart==0.0.34
 pydantic==2.10.4
 pandas==2.2.3
 numpy==2.1.3
+scikit-learn==1.6.0  # Top 10 ranking model (services/ranking); same version as model_service
