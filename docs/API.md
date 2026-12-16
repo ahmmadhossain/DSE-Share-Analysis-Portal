@@ -244,6 +244,46 @@ Query: `timeframe` (chart timeframe, default `D`), `limit` (chart bars, 20-2000,
 When the model service is trained and reachable, `ai` is `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`. Confidence is adjusted only when `trusted_success` is true (the model passed its out-of-sample gate, see `docs/MODEL_EVALUATION.md`).
 Errors: `404` unknown symbol, `422` invalid parameter or too little daily history (`{"detail": "not enough D bars (need 120)"}`).
 
+## GET /api/v1/chart/{symbol}
+Data for the interactive chart page: candles, indicator overlays and panels, and the engines' own overlays. Indicators use the same functions as the engines (`dse_core.indicators`, `dse_core.structure`), computed over at least the engines' own window, so EMAs, RSI and MACD match `/analysis`. Fibonacci levels, the market-structure state, today's signal and the risk plan come from one engine run that is not saved (the chart never writes to the database). `404` for an unknown share or one with no bars, `422` for invalid parameters.
+
+| Parameter | Meaning |
+|---|---|
+| `timeframe` | `D` (default), `W` or `M`. Weekly and Monthly bars are derived from Daily. There is no `H`: the stored DSE data is end-of-day |
+| `limit` | Bars to return, newest last (20 to 10000, default 500) |
+| `adjusted` | `false`: candles and price overlays at the prices actually traded (see below); RSI, MACD, Fibonacci and the plan stay adjusted |
+| `sma`, `ema` | Moving-average periods, repeat for several (`?sma=50&sma=200`); 2 to 400; defaults 50, 200 and 20, 50 |
+| `bb_period`, `bb_std` | Bollinger Bands: SMA period (default 20) and width in population standard deviations (default 2, 0.5 to 4) |
+| `engine` | `false` skips the engine run: no Fibonacci, structure, current signal or plan (`engine` is `null`) |
+
+`overlays` holds `sma<p>`, `ema<p>`, `bb_upper`, `bb_middle` and `bb_lower`; `panels` holds `volume_ma`, `rsi`, `macd`, `macd_signal` and `macd_hist`; every list lines up with `candles.datetime`, with `null` during warm-up. `swings` are the confirmed pivots in the window. `signals` are the stored Daily signals (`final_signals`, written by `/analysis` and the scans) in the window, each placed on the bar that contains its date (`bar`; the week or month start on `W` and `M`). `engine.fibonacci` is `null` when the timeframe has too few bars for the engines, with the reason in `engine_note`.
+`GET /api/v1/chart/GP?limit=20&sma=50&ema=20` (lists shortened):
+```json
+{"symbol": "GP", "name": null, "sector": "Telecommunication", "category": "A", "timeframe": "D", "adjusted": true, "adjustments": [],
+ "bars": 20, "bars_available": 4040, "first_date": "2026-11-18", "last_date": "2026-12-15",
+ "candles": {"datetime": ["...", "2026-12-15"], "open": ["...", 233.1], "high": ["...", 234.0], "low": ["...", 232.4],
+             "close": ["...", 232.6], "volume": ["...", 50709.0]},
+ "overlays": {"sma50": ["...", 232.508], "ema20": ["...", 231.2408],
+              "bb_upper": ["...", 236.2438], "bb_middle": ["...", 230.125], "bb_lower": ["...", 224.0062]},
+ "panels": {"volume_ma": ["...", 87793.8], "rsi": ["...", 55.4247], "macd": ["...", 0.5472], "macd_signal": ["...", -0.0109],
+            "macd_hist": ["...", 0.5581]},
+ "params": {"sma": [50], "ema": [20], "bollinger": {"period": 20, "std": 2.0}, "rsi": {"period": 14, "oversold": 30, "overbought": 70},
+            "macd": {"fast": 12, "slow": 26, "signal": 9}, "volume_ma": 20, "pivot_window": 5},
+ "swings": [{"datetime": "2026-12-02", "type": "swing_high", "price": 236.2, "classification": "HH"}],
+ "signals": [{"datetime": "2026-12-15", "bar": "2026-12-15", "action": "Hold", "score": 47.9, "confidence": 2.4,
+              "entry": 232.6, "stop_loss": 226.42}],
+ "engine": {"signal": {"as_of": "2026-12-15", "action": "Hold", "score": 47.9, "confidence": 2.4, "why": ["flow strong", "..."],
+                       "alignment": {"M": "bearish", "W": "bearish", "D": "neutral"}},
+            "plan": {"entry": 232.6, "stop_loss": 226.42, "targets": [239.19, 243.0], "risk_reward": 1.07, "risk_score": 37.5, "...": "..."},
+            "fibonacci": {"anchor": {"low": 225.2, "high": 236.2, "direction": "up", "low_date": "2026-11-26", "high_date": "2026-12-02"},
+                          "zone": {"kind": "retracement", "ratio": 0.382, "price": 231.998, "distance_pct": 0.259},
+                          "levels": [{"kind": "retracement", "ratio": 0.236, "price": 233.604}, "..."]},
+            "structure": {"trend": "up", "higher_low": true, "higher_high": true, "support": 225.2, "resistance": 236.2, "bos": null,
+                          "wick_rejection": false, "wick_at_support": false}},
+ "engine_note": null}
+```
+A call takes about 0.2 s on the full DSE history.
+
 ## GET /api/v1/signals?action=Buy
 Analyses every share and returns compact signals sorted by score. `action` filter: `Buy|Sell|Hold|Watchlist`. Shares that cannot be analysed are listed in `skipped`.
 ```json
@@ -379,7 +419,7 @@ Statistics for the stock page: last session, 52-week high and low with their dat
 ```
 
 ### Adjusted and unadjusted prices
-Stored daily bars are back-adjusted for bonus, rights and split events: bars before an ex-date are multiplied by the event's ratio and volume divided by it. `adjusted=false` on `/stats/{symbol}`, `/ohlcv/{symbol}` and `/analysis/{symbol}` undoes the events recorded in `price_adjustments` (detected by the DSE updater), giving the prices actually traded. In `/analysis`, only the chart's candles, EMAs and swing points change (`chart.adjusted`, `chart.adjustments`); indicators, signals, Fibonacci levels and the risk plan always use adjusted prices. History that was already back-adjusted in `dse_data.csv` cannot be undone.
+Stored daily bars are back-adjusted for bonus, rights and split events: bars before an ex-date are multiplied by the event's ratio and volume divided by it. `adjusted=false` on `/stats/{symbol}`, `/ohlcv/{symbol}`, `/analysis/{symbol}` and `/chart/{symbol}` undoes the events recorded in `price_adjustments` (detected by the DSE updater), giving the prices actually traded. In `/analysis`, only the chart's candles, EMAs and swing points change (`chart.adjusted`, `chart.adjustments`); indicators, signals, Fibonacci levels and the risk plan always use adjusted prices. History that was already back-adjusted in `dse_data.csv` cannot be undone.
 
 ## Watchlists
 - `GET /api/v1/watchlist?list_name=default`: `{"list_name", "as_of", "lists": ["default", ...], "items": [{"symbol", "note", "added_at", "close", "change_pct", "rsi14", "rel_volume", "pct_from_52w_high", "ret_30d", "signal", ...}]}`.
