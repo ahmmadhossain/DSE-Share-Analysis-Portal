@@ -1,0 +1,230 @@
+# DSE Share Analysis Portal
+
+[![CI](https://github.com/ahmmadhossain/DSE-Share-Analysis-Portal/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmmadhossain/DSE-Share-Analysis-Portal/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)
+![Streamlit](https://img.shields.io/badge/UI-Streamlit-FF4B4B)
+![SQLite](https://img.shields.io/badge/DB-SQLite-003B57)
+![Docker](https://img.shields.io/badge/deploy-Docker-2496ED)
+
+Multi-timeframe technical analysis, explainable trading signals, risk plans and portfolio allocation for shares on
+the **Dhaka Stock Exchange (DSE)**, with an AI model that may only influence a signal after it beats its baselines
+out-of-sample.
+
+**Live app: <http://129.221.203.183:8501>** (Oracle Cloud, Singapore) · বাংলা: [README_BN.md](README_BN.md)
+
+> Decision support only, not investment advice.
+
+---
+
+## Contents
+
+- [Why](#why)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Data](#data)
+- [Quick start](#quick-start)
+- [Deployment](#deployment)
+- [Configuration](#configuration)
+- [Testing and CI/CD](#testing-and-cicd)
+- [AI model and evaluation](#ai-model-and-evaluation)
+- [Project layout](#project-layout)
+- [Design decisions](#design-decisions)
+- [Limitations](#limitations)
+- [Documentation](#documentation)
+
+## Why
+
+Retail investors on the DSE usually judge a share from one daily chart. There is no simple, systematic way to combine
+the long-term trend (Monthly, Weekly) with timing (Daily), to size a position by risk, or to know how far to trust a
+signal. The result is oversized positions, arbitrary stops and ignored higher-timeframe conflicts.
+
+This portal gives individual investors and trading students a transparent second opinion: every signal comes with
+the reasons behind it, a stop-loss, targets and a position size.
+
+## Features
+
+| Area | What it does |
+|---|---|
+| **Real DSE data** | Imports the historical `dse_data.csv` (464 codes, 2000 → Feb 2025, 1.38 M rows) and keeps it current to today from www.dse.com.bd, automatically every trading day |
+| **Multi-timeframe** | Weekly and Monthly bars derived from Daily; alignment across timeframes can downgrade or boost a signal |
+| **Indicator engine** | RSI, MACD, Money Flow Index, ATR, volume analytics |
+| **Market structure** | Swing highs/lows, HH/HL/LH/LL, wick rejection, break of structure |
+| **Fibonacci engine** | Retracement and extension levels from structure anchors, with confluence detection |
+| **Trading models** | Fibonacci pullback, higher-low reversal and breakout setups in one output format |
+| **Signal engine** | Weighted score minus risk penalty → Buy / Sell / Hold / Watchlist, with explanation tags |
+| **Risk engine** | Structural stop-loss, targets, position size from risk per trade, risk score and flags |
+| **Portfolio engine** | Ranks signals and allocates capital under position and sector caps, with alerts |
+| **AI layer** | Calibrated probability of success and of hitting the stop, gated by walk-forward evaluation |
+| **Persistence** | Raw OHLCV, indicators, model outputs, signals and an audit log in SQLite |
+| **UI** | Interactive charts with indicator panels and overlays, market scanner, portfolio planner, data and model pages |
+
+## Architecture
+
+```
+                ┌──────────────────────────── Docker ─────────────────────────────┐
+  Browser ────► │  Streamlit UI :8501  ──►  FastAPI backend :8000  ──►  Model service │
+                │                               │                         │        │
+                │                               └──► SQLite (dse.db) ◄────┘        │
+                └──────────────────────────────────────────────────────────────────┘
+  core/dse_core: pure domain logic + database layer, shared by backend and model service
+```
+
+- **Frontend (Streamlit):** analysis chart, signal scanner, portfolio planner, data import and model report, with
+  loading states and readable error messages.
+- **Backend (FastAPI):** a thin HTTP layer (validation, status codes, request-id logging) over a service layer. The
+  engines are pure functions on DataFrames.
+- **Model service:** serves calibrated probabilities. If it is down, untrained or not trusted, the app falls back to
+  the rule-based confidence.
+- **Two run modes:** in development each service runs in its own container (`docker-compose.yml`). In production one
+  container runs the UI and the backend with the model service embedded (`Dockerfile`, `docker-compose.oracle.yml`).
+
+**One analysis, end to end:** bars from SQLite → Weekly/Monthly → indicators → structure → Fibonacci → trading models
+→ score per timeframe → alignment → risk plan → optional AI adjustment → persisted → JSON.
+
+## Data
+
+| Step | What happens | Code |
+|---|---|---|
+| Historical import | `dse_data.csv` is cleaned (bad, zero-volume and inconsistent bars dropped or repaired) and bulk-loaded in chunks on first start. `.csv`, `.zip` and `.csv.gz` are accepted | `backend/app/services/dse_csv.py` |
+| Instrument metadata | Sector, category (A/B/N/Z) and asset type per code. Indices, bonds and debentures are stored but never scanned | `core/dse_core/instruments.py` |
+| Daily update | Fetches every trading day since the last stored day from the DSE Day End Archive, with paging, rate limiting and retries. Idempotent upserts | `services/dse_archive.py`, `services/updater.py` |
+| Corporate actions | When DSE's "yesterday close" differs from the stored close by more than 2 %, earlier bars are back-adjusted once and the adjustment is recorded | `updater.store_rows` |
+| Scheduling | At start-up if behind, then daily at 15:30 Asia/Dhaka. Also from the UI (**Refresh DSE data**) or `scripts/update_dse_data.py` | `services/scheduler.py` |
+
+## Quick start
+
+Requires Docker with Compose v2.
+
+```bash
+git clone https://github.com/ahmmadhossain/DSE-Share-Analysis-Portal.git
+cd DSE-Share-Analysis-Portal
+docker compose up --build
+```
+
+- UI: <http://localhost:8501> · API docs: <http://localhost:8000/docs>
+- Put `dse_data.csv` next to the repository folder (or set `DSE_CSV_HOST_PATH` in `.env`) and it is imported on
+  first start. Without it the portal starts empty and fetches recent trading days from DSE; the full file can also be
+  uploaded later on the **Data** page.
+- After the data is loaded, press **Retrain** on the **Model** page once.
+
+Running without Docker, the Makefile targets and the code map are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Deployment
+
+Production runs on an **Oracle Cloud Always Free** VM in Singapore as a single container
+(`docker-compose.oracle.yml`) on port 8501. The SQLite database lives on the VM's disk and the container restarts on
+its own after a crash or a reboot. The image builds for both `linux/amd64` and `linux/arm64` (Ampere A1).
+
+On a fresh Ubuntu VM, after opening TCP 8501 in the VCN security list:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ahmmadhossain/DSE-Share-Analysis-Portal/main/deploy/install-oracle.sh | bash
+```
+
+The installer sets up Docker, opens the VM firewall, clones the repository, imports `dse_data.zip` if present and
+starts the portal. Full step-by-step guide: [docs/ORACLE_DEPLOY.md](docs/ORACLE_DEPLOY.md)
+(বাংলা: [docs/ORACLE_DEPLOY_BN.md](docs/ORACLE_DEPLOY_BN.md)).
+
+After CI passes on `main`, `.github/workflows/deploy.yml` can pull and rebuild on the VM automatically.
+
+## Configuration
+
+All settings are environment variables (see `.env.example`); no secrets are required.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FRONTEND_PORT` | `8501` | Port of the UI on the host |
+| `DSE_CSV_HOST_PATH` | `../dse_data.csv` | Historical file for the development stack |
+| `DSE_SEED_FILE` | `dse_data.zip` | Historical file inside `./data` for the production container |
+| `DSE_CSV_URL` | (empty) | https link to the historical file, imported when the database is empty |
+| `AUTO_UPDATE` | `true` | Daily update from www.dse.com.bd |
+| `AUTO_UPDATE_TIME` | `15:30` | Time of the daily update (Asia/Dhaka; the market closes at 14:30) |
+| `TRAIN_MAX_BARS` | `1500` | Daily bars per share used to train the AI model (use `500` on a 1 GB host) |
+| `DEFAULT_CAPITAL` | `1000000` | Default capital (BDT) for the portfolio planner |
+| `MAX_UPLOAD_BYTES` | `300000000` | Largest file accepted by the upload endpoint |
+| `LOG_LEVEL` | `INFO` | Log level of all services |
+
+## Testing and CI/CD
+
+```bash
+pip install -r requirements-dev.txt -r frontend/requirements.txt
+pytest -q                              # domain logic, no-look-ahead causality, ML pipeline, services, API contract
+ruff check . && ruff format --check .
+```
+
+| Workflow | Runs | Steps |
+|---|---|---|
+| `ci.yml` | every push and pull request | lint and format check → tests → boot the development stack and the production image with sample data → API and UI smoke tests |
+| `deploy.yml` | after CI succeeds on `main` | SSH to the Oracle VM → pull → rebuild → check the live URL |
+
+## AI model and evaluation
+
+A gradient-boosting classifier (scikit-learn `HistGradientBoostingClassifier`) predicts whether price reaches +2 ATR
+before −1 ATR within 10 trading days (`success`), and the chance the stop is hit first (`stop_hit`). Training uses
+17 causal features, chronological walk-forward folds with a purge gap, Platt calibration and two baselines (constant
+base rate and the rule score).
+
+**Trust gate:** the model may change a signal only if its out-of-sample AUC is at least 0.55 **and** its Brier score
+beats the constant baseline.
+
+| Target | AUC (model / rule score) | Brier (model / constant) | Gate |
+|---|---|---|---|
+| `stop_hit` | 0.614 / 0.565 | 0.232 / 0.254 | passes: may adjust risk |
+| `success` | 0.553 / 0.520 | 0.1909 / 0.1906 | fails: shown for information only |
+
+Measured on 413 active shares, 539,549 rows (2014-06 → 2025-02). The numbers move as new days arrive; the Model page
+always shows the current report. Details, failure cases and caveats: [docs/MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md).
+
+## Project layout
+
+```
+├── core/dse_core/          Domain engines (indicators, structure, fibonacci, trading_models, scoring,
+│                           risk, portfolio, engine, features, labels) and the SQLite layer (db/)
+├── backend/app/            FastAPI app: routers/ (HTTP) and services/ (analysis, data, updater, scheduler)
+├── model_service/          Model training, evaluation and prediction API
+├── frontend/               Streamlit UI: app.py, pages/, charts.py, api.py
+├── tests/                  pytest suite and a real-data fixture
+├── scripts/                Import / update command-line tools, Windows helpers
+├── deploy/                 Production entrypoint and the Oracle Cloud installer
+├── loadtest/               Load-test script
+├── docs/                   API, deployment, development, model evaluation, system requirements
+├── Dockerfile              Production image (single container)
+├── docker-compose.yml      Development stack (three services)
+└── docker-compose.oracle.yml  Production deployment
+```
+
+## Design decisions
+
+| Proposal | Implementation | Reason |
+|---|---|---|
+| Scrapers for DSE, StockNow and LankaBD | `dse_data.csv` plus the official DSE Day End Archive (JSON), CSV/ZIP import, optional StockChartBD API | dse.com.bd is the primary source and returns clean JSON; the other sites were not needed |
+| Hourly timeframe | Engines support `H`; no hourly source yet | No verified hourly DSE data source; the UI explains when it is unavailable |
+| XGBoost / LightGBM | scikit-learn `HistGradientBoostingClassifier` | Same model family without an extra native dependency |
+| Corporate-action adjustment | Detected from DSE's "yesterday close" reset | Cash dividends are not adjusted, because DSE does not reset the close for them |
+
+## Limitations
+
+- Single user, no authentication.
+- The first full-market scan after new data takes about 1.5 minutes (~0.2 s per share); results are cached until a
+  share's data changes, and the scheduler warms the cache after each update.
+- The DSE archive endpoint is the website's internal API. If DSE changes it, the updater fails visibly (sidebar,
+  logs, `ingest_runs`) and `dse_archive.py` needs adjusting.
+- Trading models are simple, transparent setups, not validated strategies. Transaction costs, circuit breakers and
+  settlement rules are not modelled, and "Sell" means avoid or exit (no retail short selling).
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/API.md](docs/API.md) | REST API reference with real example responses |
+| [docs/ORACLE_DEPLOY.md](docs/ORACLE_DEPLOY.md) | Production deployment on Oracle Cloud ([বাংলা](docs/ORACLE_DEPLOY_BN.md)) |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, tests, code map, CI/CD |
+| [docs/MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md) | Model method, results, failure cases |
+| [docs/SYSTEM_REQUIREMENTS.md](docs/SYSTEM_REQUIREMENTS.md) | Resource estimates and load test |
+| [ai_usage.md](ai_usage.md) | Disclosure of AI assistance |
+
+## Disclaimer
+
+This software is for education and decision support. It is not investment advice. Market data belongs to its
+providers; check the Dhaka Stock Exchange's terms before republishing it.
