@@ -58,6 +58,7 @@ jobs:
           curl -fsS http://localhost:8000/api/v1/data/status | python -c "import sys,json; d=json.load(sys.stdin); assert d['last_date'] == '2025-02-26'"
           curl -fsS http://localhost:8000/api/v1/model/info | python -c "import sys,json; d=json.load(sys.stdin); assert 'success' in d['targets']"
           curl -fsS -X POST http://localhost:8000/api/v1/portfolio/plan -H 'Content-Type: application/json' -d '{"capital": 1000000}' | python -c "import sys,json; json.load(sys.stdin)"
+          curl -fsS http://localhost:8000/api/v1/ranking/status | python -c "import sys,json; d=json.load(sys.stdin); assert 'jobs' in d and d['auto'] is False"
           curl -fsS http://localhost:8501/_stcore/health
       - name: Show logs on failure
         if: failure()
