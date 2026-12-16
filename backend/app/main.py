@@ -21,6 +21,7 @@ from .routers import fund_manager as fund_manager_routes
 from .routers import market as market_routes
 from .routers import news as news_routes
 from .routers import price_board as price_board_routes
+from .routers import ranking as ranking_routes
 from .routers import screener as screener_routes
 from .routers import sectors as sector_routes
 from .routers import stock as stock_routes
@@ -30,6 +31,8 @@ from .services import analysis, dse_csv, fund_manager, fund_manager_store, llm_c
 from .services.dse_archive import DSEArchiveClient
 from .services.dse_company import DSECompanyClient
 from .services.ml_client import ModelClient
+from .services.ranking import config as ranking_config
+from .services.ranking.jobs import RankingJob
 from .services.scheduler import DailyUpdater, NewsUpdater
 from .services.stockchartbd import StockChartBDClient
 
@@ -119,6 +122,15 @@ def make_llm_client():
     return client
 
 
+def after_update(app: FastAPI, auto_fm: bool) -> None:
+    """After a successful DSE update: warm the signal cache (then the scheduled fund manager run), and evaluate and
+    remake the Top 10 list."""
+    if settings.WARM_SIGNAL_CACHE or auto_fm:
+        warm_cache(app, auto_fm)
+    if getattr(app.state, "ranking_job", None):
+        app.state.ranking_job.trigger()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     prepare_database()
@@ -132,15 +144,15 @@ async def lifespan(app: FastAPI):
         fund_manager_store.fail_stale_runs(conn)
     finally:
         conn.close()
+    app.state.ranking_job = RankingJob(settings.DB_PATH) if ranking_config.RANK_AUTO else None
     app.state.scheduler = None
     if settings.AUTO_UPDATE:
         app.state.scheduler = DailyUpdater(
-            settings.DB_PATH,
-            app.state.dse_client_factory,
-            settings.AUTO_UPDATE_TIME,
-            on_success=(lambda: warm_cache(app, auto_fm)) if settings.WARM_SIGNAL_CACHE or auto_fm else None,
+            settings.DB_PATH, app.state.dse_client_factory, settings.AUTO_UPDATE_TIME, on_success=lambda: after_update(app, auto_fm)
         )
         app.state.scheduler.start()
+    if app.state.ranking_job:
+        app.state.ranking_job.start()
     app.state.news_client_factory = lambda: DSECompanyClient(settings.DSE_BASE_URL, gap_s=settings.NEWS_REQUEST_GAP_S)
     app.state.news_scheduler = None
     if settings.NEWS_AUTO_UPDATE:
@@ -151,7 +163,7 @@ async def lifespan(app: FastAPI):
     if settings.EMBED_MODEL_SERVICE:
         threading.Thread(target=bootstrap_embedded_model, name="model-bootstrap", daemon=True).start()
     yield
-    for job in (app.state.scheduler, app.state.news_scheduler):
+    for job in (app.state.scheduler, app.state.news_scheduler, app.state.ranking_job):
         if job:
             job.stop()
 
@@ -230,6 +242,7 @@ for feature in (
     fund_manager_routes,
     market_routes,
     news_routes,
+    ranking_routes,
     sector_routes,
     price_board_routes,
     screener_routes,
