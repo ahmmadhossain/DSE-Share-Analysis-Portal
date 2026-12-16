@@ -20,6 +20,11 @@ services:
       DSE_CSV_URL: ${DSE_CSV_URL:-}
       AUTO_UPDATE: ${AUTO_UPDATE:-true}
       AUTO_UPDATE_TIME: ${AUTO_UPDATE_TIME:-15:30}
+      # Company news and financials from the DSE company pages (follows AUTO_UPDATE unless set).
+      NEWS_AUTO_UPDATE: ${NEWS_AUTO_UPDATE:-${AUTO_UPDATE:-true}}
+      NEWS_POLL_MINUTES: ${NEWS_POLL_MINUTES:-30}
+      NEWS_REFRESH_TIME: ${NEWS_REFRESH_TIME:-16:30}
+      NEWS_SYMBOLS: ${NEWS_SYMBOLS:-}
       # 500 fits a 1 GB VM; use 1500 on an Ampere A1 VM with 6 GB or more (install-oracle.sh picks it for you).
       TRAIN_MAX_BARS: ${TRAIN_MAX_BARS:-1500}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

@@ -12,6 +12,11 @@ services:
       DSE_CSV_PATH: /seed/dse_data.csv
       AUTO_UPDATE: ${AUTO_UPDATE:-true}
       AUTO_UPDATE_TIME: ${AUTO_UPDATE_TIME:-15:30}
+      # Company news and financials from the DSE company pages (follows AUTO_UPDATE unless set).
+      NEWS_AUTO_UPDATE: ${NEWS_AUTO_UPDATE:-${AUTO_UPDATE:-true}}
+      NEWS_POLL_MINUTES: ${NEWS_POLL_MINUTES:-30}
+      NEWS_REFRESH_TIME: ${NEWS_REFRESH_TIME:-16:30}
+      NEWS_SYMBOLS: ${NEWS_SYMBOLS:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DEFAULT_CAPITAL: ${DEFAULT_CAPITAL:-1000000}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-300000000}
