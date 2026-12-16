@@ -78,7 +78,7 @@ def store_company(conn: sqlite3.Connection, page: CompanyPage) -> dict:
         f"""INSERT INTO company_profile (symbol, {','.join(PROFILE_COLUMNS)}, share_pattern_json, interim_json, fetched_at)
             VALUES (?, {','.join('?' * len(PROFILE_COLUMNS))}, ?, ?, ?)
             ON CONFLICT(symbol) DO UPDATE SET {','.join(f'{c}=excluded.{c}' for c in PROFILE_COLUMNS)},
-              share_pattern_json=excluded.share_pattern_json, interim_json=excluded.interim_json, fetched_at=excluded.fetched_at""",
+              share_pattern_json=excluded.share_pattern_json, interim_json=excluded.interim_json, fetched_at=excluded.fetched_at""",  # nosec B608
         [page.symbol, *(p.get(c) for c in PROFILE_COLUMNS), json.dumps(p.get("share_pattern")), json.dumps(page.interim), now_dhaka()],
     )
     for r in page.annual:

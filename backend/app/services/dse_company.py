@@ -197,7 +197,7 @@ class Announcement:
     @property
     def key(self) -> str:
         raw = f"{self.symbol}|{self.published_date}|{self.title.strip().lower()}|{(self.body or '').strip().lower()[:400]}"
-        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+        return hashlib.sha1(raw.encode("utf-8"), usedforsecurity=False).hexdigest()[:20]  # de-duplication key only
 
     def record(self) -> dict:
         etype = classify(self.title, self.category, self.body)
@@ -408,7 +408,7 @@ class DSECompanyClient:
             self._last = time.monotonic()
             self.requests += 1
             try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=self.timeout) as resp:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=self.timeout) as resp:  # nosec B310
                     raw = resp.read()
                     if resp.headers.get("Content-Encoding") == "gzip":
                         raw = gzip.decompress(raw)

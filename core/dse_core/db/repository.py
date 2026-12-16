@@ -67,7 +67,7 @@ def list_tickers(conn: sqlite3.Connection, include_inactive: bool = False, trada
         COALESCE(s.n, 0) AS daily_bars, s.last_date
         FROM tickers t LEFT JOIN (SELECT symbol, COUNT(*) AS n, MAX(datetime) AS last_date FROM ohlcv
                                   WHERE timeframe='D' GROUP BY symbol) s ON s.symbol=t.symbol
-        WHERE {' AND '.join(where)} ORDER BY t.symbol""").fetchall()
+        WHERE {' AND '.join(where)} ORDER BY t.symbol""").fetchall()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -107,7 +107,7 @@ def upsert_ticker_meta(
 
 
 def last_daily_date(conn: sqlite3.Connection, real_only: bool = True) -> str | None:
-    q = "SELECT MAX(datetime) FROM ohlcv WHERE timeframe='D'" + (" AND source NOT IN ('synthetic','derived')" if real_only else "")
+    q = "SELECT MAX(datetime) FROM ohlcv WHERE timeframe='D'" + (" AND source NOT IN ('synthetic','derived')" if real_only else "")  # nosec B608
     return conn.execute(q).fetchone()[0]
 
 
@@ -126,7 +126,7 @@ def synthetic_row_count(conn: sqlite3.Connection) -> int:
 
 def table_counts(conn: sqlite3.Connection) -> dict[str, int]:
     names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-    return {n: conn.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0] for n in names}
+    return {n: conn.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0] for n in names}  # nosec B608
 
 
 def log_audit(

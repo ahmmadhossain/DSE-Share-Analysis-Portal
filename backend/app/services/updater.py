@@ -71,7 +71,7 @@ def purge_demo_data(conn: sqlite3.Connection) -> int:
     syms = sorted(set(syms))
     if not syms:
         return 0
-    n = conn.execute(f"SELECT COUNT(*) FROM ohlcv WHERE symbol IN ({','.join('?' * len(syms))})", syms).fetchone()[0]
+    n = conn.execute(f"SELECT COUNT(*) FROM ohlcv WHERE symbol IN ({','.join('?' * len(syms))})", syms).fetchone()[0]  # nosec B608
     marks = ",".join("?" * len(syms))
     for t in (
         "market_structure",
@@ -85,9 +85,9 @@ def purge_demo_data(conn: sqlite3.Connection) -> int:
         "indicator_money_flow",
         "indicator_volume",
     ):
-        conn.execute(f"DELETE FROM {t} WHERE symbol IN ({marks})", syms)
-    conn.execute(f"DELETE FROM ohlcv WHERE symbol IN ({marks})", syms)
-    conn.execute(f"DELETE FROM tickers WHERE symbol IN ({marks})", syms)
+        conn.execute(f"DELETE FROM {t} WHERE symbol IN ({marks})", syms)  # nosec B608
+    conn.execute(f"DELETE FROM ohlcv WHERE symbol IN ({marks})", syms)  # nosec B608
+    conn.execute(f"DELETE FROM tickers WHERE symbol IN ({marks})", syms)  # nosec B608
     conn.commit()
     repo.log_audit(conn, "demo_data_removed", None, {"symbols": syms, "ohlcv_rows": n})
     log.info("removed synthetic demo data: %s symbols, %s rows", len(syms), n)
