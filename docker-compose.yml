@@ -1,0 +1,61 @@
+# Development stack: three services (frontend, backend, model). Start with:  docker compose up --build
+# Production uses the single-container docker-compose.oracle.yml instead (docs/ORACLE_DEPLOY.md).
+# Open http://localhost:8501 (UI) and http://localhost:8000/docs (API docs).
+# First start: the backend imports dse_data.csv (1.38 M rows, ~1 min), then fetches every DSE trading day since
+# 2025-02-26 from www.dse.com.bd (a few minutes) and keeps doing so daily at AUTO_UPDATE_TIME (Asia/Dhaka).
+services:
+  backend:
+    build: {context: ., dockerfile: backend/Dockerfile}
+    environment:
+      DB_PATH: /data/dse.db
+      MODEL_URL: http://model:8001
+      DSE_CSV_PATH: /seed/dse_data.csv
+      AUTO_UPDATE: ${AUTO_UPDATE:-true}
+      AUTO_UPDATE_TIME: ${AUTO_UPDATE_TIME:-15:30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DEFAULT_CAPITAL: ${DEFAULT_CAPITAL:-1000000}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-300000000}
+      TZ: Asia/Dhaka
+    volumes:
+      - db_data:/data
+      # The historical file. Default: dse_data.csv next to the repository folder (override with DSE_CSV_HOST_PATH).
+      - ${DSE_CSV_HOST_PATH:-../dse_data.csv}:/seed/dse_data.csv:ro
+    ports: ["${BACKEND_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 300s          # first start imports the CSV before the API answers
+    restart: unless-stopped
+
+  model:
+    build: {context: ., dockerfile: model_service/Dockerfile}
+    depends_on:
+      backend: {condition: service_healthy}     # backend loads the database; the model trains on it at first start
+    environment:
+      DB_PATH: /data/dse.db
+      ARTIFACT_DIR: /artifacts
+      TRAIN_MAX_BARS: ${TRAIN_MAX_BARS:-1500}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes: [db_data:/data, model_artifacts:/artifacts]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health', timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 900s          # first start trains on ~400 real shares
+    restart: unless-stopped
+
+  frontend:
+    build: {context: ., dockerfile: frontend/Dockerfile}
+    depends_on:
+      backend: {condition: service_healthy}
+    environment:
+      API_URL: http://backend:8000
+    ports: ["${FRONTEND_PORT:-8501}:8501"]
+    restart: unless-stopped
+
+volumes:
+  db_data:
+  model_artifacts:
