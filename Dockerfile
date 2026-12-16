@@ -4,7 +4,7 @@
 # Builds on linux/amd64 and linux/arm64. For development, `docker compose up --build` runs the three services separately.
 
 # ---- build stage: install every service's dependencies into one virtualenv ----
-FROM python:3.12.8-slim AS builder
+FROM python:3.12.16-slim AS builder
 ENV PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
@@ -14,7 +14,7 @@ COPY frontend/requirements.txt /tmp/req-frontend.txt
 RUN pip install -r /tmp/req-backend.txt -r /tmp/req-model.txt -r /tmp/req-frontend.txt
 
 # ---- runtime stage: no build tooling, non-root user ----
-FROM python:3.12.8-slim AS runtime
+FROM python:3.12.16-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/opt/venv/bin:$PATH" \
     DB_PATH=/data/dse.db ARTIFACT_DIR=/artifacts DSE_CSV_PATH=/seed/dse_data.csv \
     MODEL_URL=http://127.0.0.1:8000/_model EMBED_MODEL_SERVICE=true API_URL=http://127.0.0.1:8000 \

@@ -1,8 +1,10 @@
 import pandas as pd
 import streamlit as st
 from api import call, guard, tickers_with_banner
+from auth import require_login
 
 st.set_page_config(page_title="Signals & Portfolio", page_icon="📋", layout="wide")
+require_login()
 st.title("Signals and portfolio")
 tickers_with_banner()
 

@@ -1,8 +1,10 @@
 import pandas as pd
 import streamlit as st
 from api import call, guard, tickers_with_banner
+from auth import require_login
 
 st.set_page_config(page_title="Screener", page_icon="🔎", layout="wide")
+require_login()
 st.title("Screener")
 st.caption(
     "Filter every active DSE share by price, change, RSI, volume spike, 52-week position, sector, category and signal. Save filters to reuse them."

@@ -2,9 +2,11 @@ from datetime import date
 
 import streamlit as st
 from api import call, tickers_with_banner
+from auth import require_login
 from charts import interactive_chart
 
 st.set_page_config(page_title="Chart", page_icon="🕯️", layout="wide")
+require_login()
 st.title("Chart")
 st.caption(
     "Interactive candlestick chart on the stored DSE prices. Drag to pan, scroll to zoom, double-click to reset; "

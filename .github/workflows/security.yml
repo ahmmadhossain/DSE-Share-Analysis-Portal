@@ -1,0 +1,48 @@
+name: Security
+
+# Dependency audit (pip-audit) and static analysis (bandit) on every push and pull request, and weekly so a newly
+# published CVE in a pinned package shows up even when the code does not change. See SECURITY.md.
+# A separate workflow from CI on purpose: a new CVE fails this check without blocking deployment (deploy.yml follows CI).
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"   # Mondays 03:17 UTC (09:17 Asia/Dhaka)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    name: Dependency audit (pip-audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit==2.10.1
+      - name: Audit every requirements file
+        run: |
+          status=0
+          for f in backend/requirements.txt model_service/requirements.txt frontend/requirements.txt requirements-dev.txt; do
+            echo "::group::$f"
+            pip-audit --progress-spinner off -r "$f" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+  bandit:
+    name: Static analysis (bandit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - run: pip install bandit==1.9.4
+      - name: Medium and high severity findings fail the job
+        run: bandit -r backend core model_service frontend scripts --severity-level medium

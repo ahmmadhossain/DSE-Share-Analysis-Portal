@@ -142,6 +142,21 @@ Until `DEPLOY_HOST` is set the workflow is skipped, so CI stays green.
 | Build killed / very slow on the 1 GB Micro VM | Check swap with `free -h`; the installer adds 2 GB. Build once, then it is cached. |
 | Want to start the data over | `docker compose -f docker-compose.oracle.yml down`, `sudo rm data/dse.db*`, put `dse_data.zip` in `data/`, `up -d`. |
 
+## Protect the portal with a password
+
+A portal on a public IP is open to anyone who finds the address: they could import files, retrain the model or change
+your watchlist and trades. On the VM, add a UI password and an API key to `.env` and restart:
+
+```bash
+cd ~/dse-share-analysis-portal
+python3 -c "import secrets; print('UI_PASSWORD=' + secrets.token_urlsafe(16)); print('API_KEY=' + secrets.token_urlsafe(32))" >> .env
+cat .env        # note the UI_PASSWORD
+docker compose -f docker-compose.oracle.yml up -d
+```
+
+Every page then asks for the password once per browser tab. Add HTTPS (next section) so the password is not sent in
+clear text. More hardening steps: [SECURITY.md](../SECURITY.md).
+
 ## Optional: a domain name and HTTPS
 
 Point a DNS `A` record at the VM's IP, open ports 80 and 443 the same way as 8501 (steps 2 and the

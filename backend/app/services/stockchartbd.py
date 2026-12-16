@@ -99,7 +99,7 @@ class StockChartBDClient:
         url = f"{self.base_url}?{urllib.parse.urlencode({'endpoint': 'history', 'symbol': symbol, 'limit': limit})}"
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "dse-signal-portal/1.0"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # nosec B310
                 payload = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             if exc.code == 429:

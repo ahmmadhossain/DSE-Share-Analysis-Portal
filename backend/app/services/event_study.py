@@ -206,7 +206,7 @@ def _events(conn, symbol: str | None, types, since: str | None) -> list[dict]:
     if since:
         where.append("published_date>=?")
         params.append(since)
-    sql = f"SELECT {EVENT_COLUMNS} FROM company_news WHERE {' AND '.join(where)} ORDER BY published_date, published_time"
+    sql = f"SELECT {EVENT_COLUMNS} FROM company_news WHERE {' AND '.join(where)} ORDER BY published_date, published_time"  # nosec B608
     return [dict(r) for r in conn.execute(sql, params)]
 
 

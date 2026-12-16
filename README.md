@@ -254,6 +254,7 @@ The market tools above use only the portal's own DSE daily data. Not built yet:
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, tests, code map, CI/CD |
 | [docs/MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md) | Model method, results, failure cases |
 | [docs/SYSTEM_REQUIREMENTS.md](docs/SYSTEM_REQUIREMENTS.md) | Resource estimates and load test |
+| [SECURITY.md](SECURITY.md) | Security review, checklist, hardening steps and how to report a problem |
 | [ai_usage.md](ai_usage.md) | Disclosure of AI assistance |
 
 ## Disclaimer

@@ -30,11 +30,19 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DEFAULT_CAPITAL: ${DEFAULT_CAPITAL:-1000000}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-300000000}
+      MAX_UNPACKED_BYTES: ${MAX_UNPACKED_BYTES:-1000000000}
+      ALLOW_PRIVATE_IMPORT_URLS: ${ALLOW_PRIVATE_IMPORT_URLS:-false}
+      # Strongly recommended on a public VM (see SECURITY.md): a sign-in password for the web UI, and an API key
+      # that the UI and the internal API share. Put them in .env next to this file, never in git.
+      UI_PASSWORD: ${UI_PASSWORD:-}
+      API_KEY: ${API_KEY:-}
       TZ: Asia/Dhaka
     volumes:
       - ./data:/data                 # SQLite database + seed file (owned by uid 1000, the container user)
       - model_artifacts:/artifacts   # trained AI model
     ports: ["${FRONTEND_PORT:-8501}:8501"]
+    security_opt: ["no-new-privileges:true"]   # no privilege gain through setuid binaries
+    cap_drop: [ALL]                             # runs as uid 1000 and needs no Linux capabilities
     restart: unless-stopped          # comes back after a crash and after the VM reboots
     logging:
       driver: json-file

@@ -1,8 +1,10 @@
 import pandas as pd
 import streamlit as st
 from api import ApiError, call, guard, refresh_sidebar
+from auth import require_login
 
 st.set_page_config(page_title="Model", page_icon="🧪", layout="wide")
+require_login()
 refresh_sidebar()
 st.title("AI model evaluation")
 st.write(

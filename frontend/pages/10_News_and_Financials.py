@@ -1,9 +1,11 @@
 import pandas as pd
 import streamlit as st
 from api import ApiError, call, guard, tickers_with_banner
+from auth import require_login
 from charts import add_event_markers, event_study_bars, fundamentals_chart, interactive_chart
 
 st.set_page_config(page_title="News & Financials", page_icon="📰", layout="wide")
+require_login()
 st.title("News & Financials")
 st.caption(
     "Company announcements, financial results and dividends from www.dse.com.bd, set against the share's own price and volume. "

@@ -1,9 +1,11 @@
 import pandas as pd
 import streamlit as st
 from api import call, guard, tickers_with_banner
+from auth import require_login
 from charts import price_chart
 
 st.set_page_config(page_title="DSE Signal Portal", page_icon="📈", layout="wide")
+require_login()
 st.title("DSE Signal Portal")
 st.caption(
     "Multi-timeframe analysis, signals and risk plans for Dhaka Stock Exchange shares, on real DSE daily prices "

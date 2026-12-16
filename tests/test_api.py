@@ -238,6 +238,21 @@ class ApiTests(unittest.TestCase):
         study = self.client.get("/api/v1/events/study", params={"since": "2020-01-01"}).json()
         self.assertEqual(study["events_measured"], 1)
 
+    def test_import_url_refuses_internal_addresses(self):
+        for url in ("http://example.com/x.csv", "https://127.0.0.1:8000/health", "https://169.254.169.254/latest/meta-data/"):
+            r = self.client.post("/api/v1/data/import-url", json={"url": url})
+            self.assertEqual(r.status_code, 422, url)
+
+    def test_api_key_is_enforced_only_when_configured(self):
+        self.assertEqual(self.client.get("/api/v1/data/status").status_code, 200)  # default: open
+        with mock.patch.object(settings, "API_KEY", "s3cret-key"):
+            self.assertEqual(self.client.get("/health").status_code, 200)
+            self.assertEqual(self.client.get("/openapi.json").status_code, 200)
+            self.assertEqual(self.client.get("/api/v1/data/status").status_code, 401)
+            self.assertEqual(self.client.post("/api/v1/model/train").status_code, 401)
+            self.assertEqual(self.client.get("/api/v1/data/status", headers={"X-API-Key": "wrong"}).status_code, 401)
+            self.assertEqual(self.client.get("/api/v1/data/status", headers={"X-API-Key": "s3cret-key"}).status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

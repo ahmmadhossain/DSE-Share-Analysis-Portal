@@ -1,8 +1,10 @@
 import pandas as pd
 import streamlit as st
 from api import call, guard, tickers_with_banner
+from auth import require_login
 
 st.set_page_config(page_title="Market Overview", page_icon="🏁", layout="wide")
+require_login()
 st.title("Market overview")
 st.caption("Top movers, breadth, 52-week extremes and period returns for active DSE shares, from the stored daily prices.")
 tickers_with_banner()

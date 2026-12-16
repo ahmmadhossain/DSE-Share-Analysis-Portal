@@ -14,6 +14,7 @@ recorded later (price_adjustments) are re-applied, so a re-import never undoes t
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -142,20 +143,40 @@ def _merge_report(total: dict, part: dict) -> None:
             total[k] = total.get(k, 0) + v
 
 
-def decompress_if_needed(path: str | Path) -> Path:
+# Largest CSV an uploaded or downloaded .gz/.zip may unpack to. The archive itself is capped by MAX_UPLOAD_BYTES, but a
+# small archive can expand to many gigabytes (a "zip bomb") and fill the disk; the full dse_data.csv is ~90 MB.
+MAX_UNPACKED_BYTES = int(os.getenv("MAX_UNPACKED_BYTES", str(1_000_000_000)))
+
+
+def _copy_capped(src, out: Path, limit: int) -> None:
+    size = 0
+    try:
+        with open(out, "wb") as dst:
+            while chunk := src.read(1 << 20):
+                size += len(chunk)
+                if size > limit:
+                    raise ValueError(f"the archive unpacks to more than {limit:,} bytes (MAX_UNPACKED_BYTES)")
+                dst.write(chunk)
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+
+
+def decompress_if_needed(path: str | Path, max_bytes: int | None = None) -> Path:
     """If `path` is a .gz or .zip archive (detected by its first bytes), stream the CSV inside to a sibling file
-    and return that path; otherwise return `path` unchanged. Never loads the file into memory."""
+    and return that path; otherwise return `path` unchanged. Never loads the file into memory, and stops with
+    ValueError once the unpacked file passes `max_bytes` (default MAX_UNPACKED_BYTES)."""
     import gzip
-    import shutil
     import zipfile
 
+    limit = MAX_UNPACKED_BYTES if max_bytes is None else max_bytes
     path = Path(path)
     with open(path, "rb") as fh:
         magic = fh.read(4)
     if magic[:2] == b"\x1f\x8b":
         out = path.with_name(path.name + ".unpacked.csv")
-        with gzip.open(path, "rb") as src, open(out, "wb") as dst:
-            shutil.copyfileobj(src, dst, 1 << 20)
+        with gzip.open(path, "rb") as src:
+            _copy_capped(src, out, limit)
         return out
     if magic == b"PK\x03\x04":
         out = path.with_name(path.name + ".unpacked.csv")
@@ -163,8 +184,10 @@ def decompress_if_needed(path: str | Path) -> Path:
             names = [n for n in zf.namelist() if n.lower().endswith(".csv")] or zf.namelist()
             if not names:
                 raise ValueError("the zip file is empty")
-            with zf.open(names[0]) as src, open(out, "wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
+            if zf.getinfo(names[0]).file_size > limit:
+                raise ValueError(f"the archive unpacks to more than {limit:,} bytes (MAX_UNPACKED_BYTES)")
+            with zf.open(names[0]) as src:
+                _copy_capped(src, out, limit)
         return out
     return path
 
@@ -228,15 +251,13 @@ def import_dse_csv(conn: sqlite3.Connection, path: str | Path, label: str | None
     return report
 
 
-def download_to(url: str, dest: str | Path, max_bytes: int) -> int:
-    """Stream `url` (https only) to `dest` in 1 MiB chunks. Returns the byte count."""
-    import urllib.request
+def download_to(url: str, dest: str | Path, max_bytes: int, allow_private: bool = False) -> int:
+    """Stream `url` to `dest` in 1 MiB chunks. Returns the byte count. https only, and (unless allow_private) only
+    hosts on public addresses, redirects included (see safe_fetch: the URL may come from an API caller)."""
+    from .safe_fetch import open_url
 
-    if not url.lower().startswith("https://"):
-        raise ValueError("only https:// URLs are accepted")
     size = 0
-    req = urllib.request.Request(url, headers={"User-Agent": "dse-portal/2.0"})
-    with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as out:
+    with open_url(url, timeout=120, allow_private=allow_private) as r, open(dest, "wb") as out:
         while chunk := r.read(1 << 20):
             size += len(chunk)
             if size > max_bytes:

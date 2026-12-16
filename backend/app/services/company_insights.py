@@ -58,10 +58,10 @@ def news(
         where.append("sentiment_label=?")
         params.append(sentiment)
     w = " AND ".join(where)
-    total = conn.execute(f"SELECT COUNT(*) FROM company_news WHERE {w}", params).fetchone()[0]
+    total = conn.execute(f"SELECT COUNT(*) FROM company_news WHERE {w}", params).fetchone()[0]  # nosec B608
     rows = conn.execute(
         f"""SELECT {EVENT_COLUMNS}, fetched_at FROM company_news WHERE {w}
-            ORDER BY published_date DESC, COALESCE(published_time, '') DESC LIMIT ?""",
+            ORDER BY published_date DESC, COALESCE(published_time, '') DESC LIMIT ?""",  # nosec B608
         [*params, limit],
     ).fetchall()
     return {

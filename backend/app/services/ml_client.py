@@ -16,15 +16,16 @@ class ModelServiceError(RuntimeError):
 
 
 class ModelClient:
-    def __init__(self, base_url: str, timeout: float = 3.0, cooldown: float = 30.0):
+    def __init__(self, base_url: str, timeout: float = 3.0, cooldown: float = 30.0, api_key: str = ""):
         self.base_url, self.timeout, self.cooldown = base_url.rstrip("/"), timeout, cooldown
+        self.headers = {"Content-Type": "application/json", **({"X-API-Key": api_key} if api_key else {})}
         self._down_until = 0.0
 
     def _request(self, method: str, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.base_url + path, data=data, method=method, headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(self.base_url + path, data=data, method=method, headers=self.headers)
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:  # nosec B310
                 return json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode(errors="replace")[:300]

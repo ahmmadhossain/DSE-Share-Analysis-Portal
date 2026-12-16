@@ -3,8 +3,10 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 from api import call, guard, tickers_with_banner
+from auth import require_login
 
 st.set_page_config(page_title="Watchlist & Portfolio", page_icon="💼", layout="wide")
+require_login()
 st.title("Watchlist and portfolio tracker")
 st.caption(
     "Keep an eye on shares and record your own buys and sells. Profit and loss use the average-cost method and the latest stored DSE close."

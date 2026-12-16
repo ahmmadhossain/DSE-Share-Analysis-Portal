@@ -145,7 +145,7 @@ class DSEArchiveClient:
                 time.sleep(wait)
             self._last = time.monotonic()
             try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=self.timeout) as resp:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=self.timeout) as resp:  # nosec B310
                     return json.loads(resp.read())
             except urllib.error.HTTPError as exc:
                 err = f"HTTP {exc.code} for {url}"
