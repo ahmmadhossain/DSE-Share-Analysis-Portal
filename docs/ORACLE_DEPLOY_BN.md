@@ -88,6 +88,21 @@ sudo docker logs -f dse-portal
 
 কিছু করতে হবে না। Docker বুটে চালু হয়, কন্টেইনারে `restart: unless-stopped` আছে, firewall নিয়মও সেভ করা থাকে।
 
+## পাসওয়ার্ড দিয়ে পোর্টাল সুরক্ষিত করা
+
+পাবলিক IP-তে পোর্টাল সবার জন্য খোলা থাকে: যে কেউ ফাইল ইমপোর্ট, মডেল রিট্রেন বা আপনার ওয়াচলিস্ট/ট্রেড বদলাতে পারে।
+VM-এ `.env` ফাইলে একটি UI পাসওয়ার্ড ও API key যোগ করে আবার চালু করুন:
+
+```bash
+cd ~/dse-share-analysis-portal
+python3 -c "import secrets; print('UI_PASSWORD=' + secrets.token_urlsafe(16)); print('API_KEY=' + secrets.token_urlsafe(32))" >> .env
+cat .env        # UI_PASSWORD টি লিখে রাখুন
+docker compose -f docker-compose.oracle.yml up -d
+```
+
+এরপর প্রতিটি ব্রাউজার ট্যাবে একবার পাসওয়ার্ড চাইবে। পাসওয়ার্ড যেন খোলা টেক্সটে না যায়, সেজন্য HTTPS (Caddy) ব্যবহার করুন।
+বিস্তারিত: [SECURITY.md](../SECURITY.md)।
+
 ## সমস্যা হলে
 
 - **ব্রাউজারে খুলছে না:** ধাপ ২-এর Ingress Rule ঠিক subnet-এ আছে কি না দেখুন। VM-এ `curl -I localhost:8501` চালালে `200` আসা উচিত।
