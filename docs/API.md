@@ -1,0 +1,287 @@
+# API documentation
+
+Interactive docs (OpenAPI/Swagger) are served by the running backend at `/docs`. Base URL below: `http://localhost:8000`.
+All responses are JSON. Errors use `{"detail": "..."}` with status `404` (unknown), `413` (upload too large), `422` (invalid input), `503` (model service down).
+Every response carries an `X-Request-ID` header that also appears in the backend logs.
+Examples are shortened with `...`. Data: real DSE daily prices (dse_data.csv + daily updates from www.dse.com.bd).
+
+## GET /health
+Liveness of the backend plus reachability of the model service (the app keeps working without it).
+```json
+{"status": "ok", "model": {"reachable": true, "model_loaded": true}}
+```
+
+## GET /api/v1/tickers
+Query: `tradable_only` (default `true`: no indices/bonds), `include_inactive` (default `false`: only codes traded in the last 120 days).
+```json
+{"tickers": [{"symbol": "GP", "name": null, "sector": "Telecommunication", "category": "A", "asset_type": "EQ", "is_active": 1,
+              "daily_bars": 3615, "last_date": "2025-02-25"}, ...],
+ "synthetic_rows": 0, "last_date": "2025-02-26"}
+```
+
+## GET /api/v1/data/status
+How current the data is and what the updater is doing.
+```json
+{"first_date": "2000-01-01", "last_date": "2025-02-26", "today": "2026-12-09", "days_behind": 651, "is_current": false,
+ "rows_by_source": {"dse_csv": 1380950}, "active_symbols": 455, "total_symbols": 464, "adjustments": 0,
+ "last_run": {"id": 1, "kind": "csv", "status": "ok", "rows_written": 1380950, "message": "dse_data.csv: 464 symbols 2000-01-01..2025-02-26", ...},
+ "updater": {"running": false, "message": "idle", "last_result": null}}
+```
+
+## POST /api/v1/data/update
+Starts a background fetch from the DSE day-end archive, from a few days before the last stored date up to today
+(Asia/Dhaka). Optional body: `{"end_date": "2026-12-31", "start_date": "2025-02-20"}` (end is capped at today). Status `202`.
+```json
+{"status": "started", "message": "update started; poll GET /api/v1/data/status"}
+```
+Returns `{"status": "busy"}` if an update is already running. The finished result appears in `/data/status` →
+`updater.last_result`: `rows_written`, `symbols`, `new_symbols`, `skipped_no_trade`, `adjustments` (bonus/rights back-adjustments),
+`last_date`, `seconds`. The same code runs daily from the backend's scheduler and from `scripts/update_dse_data.py`.
+
+## POST /api/v1/data/import-dse-file
+(Re)imports the historical file mounted at `DSE_CSV_PATH`. Idempotent.
+```json
+{"rows_in": 1381571, "dropped_non_positive": 48, "dropped_zero_volume": 573, "repaired_high_low": 1461, "rows_out": 1380950,
+ "symbols": 464, "date_from": "2000-01-01", "date_to": "2025-02-26", "rows_written": 1380950, "seconds": 18.3, ...}
+```
+
+## POST /api/v1/data/sync
+Fetches daily history from the StockChartBD free API (`endpoint=history`), one provider request per symbol (provider limit 120/hour per IP; the backend keeps its own budget of 100/hour and stops with `rate_limited` instead of exceeding it). Body: `symbols` (1-100 codes, required), `limit` (20-2000 bars, default 500).
+```json
+{"symbols": ["GP", "BRACBANK"], "limit": 500}
+```
+Response shape (illustrative, **not yet run against the live provider**):
+```json
+{"run_id": 3, "rows_written": 500, "rows_rejected": 0,
+ "results": [{"symbol": "GP", "status": "ok", "rows_written": 500, "rows_rejected": 0},
+             {"symbol": "BRACBANK", "status": "error", "detail": "row is missing ['volume']; keys seen: [...]. Update ALIASES in stockchartbd.py."}]}
+```
+`status` is `ok`, `error` or `rate_limited`. One failing symbol never aborts the others. `422` for invalid codes.
+
+## POST /api/v1/data/import
+Multipart upload, field `file`: CSV of **daily** bars with columns `symbol,date,open,high,low,close,volume` (optional `name,sector`), or the DSE layout `Date,Scrip,Open,High,Low,Close,Volume` (cleaned like dse_data.csv). The body is streamed to a temporary file in 1 MiB chunks, so size costs disk, not memory. Limit: `MAX_UPLOAD_BYTES` (default 300 MB), which accepts the complete dse_data.csv (~90 MB, 1.38 M rows). A DSE-layout file larger than `SMALL_UPLOAD_BYTES` (default 5 MB) goes through the same vectorised bulk importer as `/data/import-dse-file` (about 20-60 s for the full file, plus the response then also carries `date_from`, `date_to`, `seconds` and the cleaning counts); smaller files and the generic layout are validated row by row (max 200,000 rows). Every write is an upsert on symbol + date, so re-uploading a file never duplicates rows and newer days in the database are kept. Invalid rows (bad date, high < low, non-positive price, ...) are rejected and counted, valid rows are upserted.
+```bash
+curl -F "file=@prices.csv" http://localhost:8000/api/v1/data/import
+```
+```json
+{"run_id": 2, "symbols": 1, "rows_written": 1, "rows_rejected": 0}
+```
+Full history: `curl -F "file=@../dse_data.csv" http://localhost:8000/api/v1/data/import` (`413` above `MAX_UPLOAD_BYTES`).
+`422` if required columns are missing: `{"detail": "missing required columns: ['open', 'high', 'low', 'volume']"}`.
+
+## GET /api/v1/ohlcv/{symbol}?timeframe=D&limit=250
+`timeframe` is `M`, `W`, `D` or `H`; `limit` 1-5000. Returns `{"symbol", "timeframe", "bars": [{"datetime", "open", "high", "low", "close", "volume", "source"}]}`; `404` if no bars.
+
+## GET /api/v1/analysis/{symbol}
+Runs the full engine for one share across Monthly, Weekly and Daily (Hourly only if the database holds hourly bars), stores the results in SQLite and returns them.
+
+Query: `timeframe` (chart timeframe, default `D`), `limit` (chart bars, 20-2000, default 250), `capital` (BDT, default 1,000,000, used for position size).
+```json
+{
+  "symbol": "DEMOBANK",
+  "as_of": "2026-06-11",
+  "weights_version": "v1",
+  "signal": {
+    "action": "Watchlist",
+    "score": 55.5,
+    "confidence": 39.2,
+    "confidence_rule": 39.2,
+    "why": [
+      "trend strong"
+    ],
+    "alignment": {
+      "M": "neutral",
+      "W": "bullish",
+      "D": "bullish"
+    }
+  },
+  "plan": {
+    "entry": 166.0,
+    "stop_loss": 157.65,
+    "targets": [
+      182.7,
+      191.06
+    ],
+    "position_size": 903,
+    "risk_per_share": 8.35,
+    "risk_amount_bdt": 10000.0,
+    "risk_reward": 2.0,
+    "risk_score": 7.6,
+    "risk_flags": [
+      "size_capped_by_position_limit"
+    ]
+  },
+  "ai": null,
+  "per_timeframe": {
+    "D": {
+      "bias": 0.667,
+      "alignment": "bullish",
+      "action": "Watchlist",
+      "score": 55.5,
+      "confidence": 34.2,
+      "components": {
+        "trend": 70.9,
+        "momentum": 54.5,
+        "flow": 58.5,
+        "volume": 35.3,
+        "fib_confluence": 50.0,
+        "trading_models": 50.0
+      },
+      "risk_penalty": 0.0,
+      "risk_flags": [],
+      "structure": {
+        "trend": "range",
+        "higher_low": false,
+        "higher_high": true,
+        "support": 158.44,
+        "resistance": 172.11,
+        "bos": null,
+        "wick_rejection": false,
+        "wick_at_support": false
+      },
+      "fibonacci": {
+        "anchor": {
+          "low": 158.44,
+          "high": 172.11,
+          "direction": "down"
+        },
+        "zone": {
+          "kind": "retracement",
+          "ratio": 0.5,
+          "price": 165.275,
+          "distance_pct": 0.437
+        },
+        "levels": [
+          {
+            "kind": "retracement",
+            "ratio": 0.236,
+            "price": 161.67
+          },
+          "..."
+        ]
+      },
+      "models": [
+        {
+          "model_name": "fib_pullback_uptrend",
+          "timeframe_used": "D",
+          "detected_setup": false,
+          "bias": "neutral",
+          "confidence": 0.0,
+          "key_levels": {
+            "support": 158.44,
+            "zone_price": 165.275
+          },
+          "rationale_tags": []
+        },
+        "..."
+      ]
+    },
+    "W": "...",
+    "M": "..."
+  },
+  "chart": {
+    "timeframe": "D",
+    "candles": {
+      "datetime": [
+        "2025-06-29",
+        "..."
+      ],
+      "open": [
+        165.31,
+        "..."
+      ],
+      "high": [
+        "..."
+      ],
+      "low": [
+        "..."
+      ],
+      "close": [
+        "..."
+      ],
+      "volume": [
+        "..."
+      ]
+    },
+    "indicators": {
+      "rsi": [
+        "..."
+      ],
+      "macd": [
+        "..."
+      ],
+      "macd_signal": [
+        "..."
+      ],
+      "macd_hist": [
+        "..."
+      ],
+      "mfi": [
+        "..."
+      ],
+      "rel_volume": [
+        "..."
+      ],
+      "ema20": [
+        "..."
+      ],
+      "ema50": [
+        "..."
+      ]
+    },
+    "swings": [
+      {
+        "datetime": "2025-06-30",
+        "type": "swing_low",
+        "price": 161.75,
+        "classification": "HL"
+      },
+      "..."
+    ]
+  }
+}
+```
+When the model service is trained and reachable, `ai` is `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`. Confidence is adjusted only when `trusted_success` is true (the model passed its out-of-sample gate, see `docs/MODEL_EVALUATION.md`).
+Errors: `404` unknown symbol, `422` invalid parameter or too little daily history (`{"detail": "not enough D bars (need 120)"}`).
+
+## GET /api/v1/signals?action=Buy
+Analyses every share and returns compact signals sorted by score. `action` filter: `Buy|Sell|Hold|Watchlist`. Shares that cannot be analysed are listed in `skipped`.
+```json
+{"signals": [{"symbol": "DEMOBANK", "sector": "Bank", "as_of": "2026-06-11", "action": "Watchlist", "score": 55.5, "confidence": 39.2,
+              "risk_score": 7.6, "entry": 166.0, "stop_loss": 157.65, "targets": [182.7, 191.06],
+              "alignment": {"M": "neutral", "W": "bullish", "D": "bullish"}, "ai_trusted": false}],
+ "skipped": []}
+```
+Cost: about 0.15 s of CPU per share (see `docs/SYSTEM_REQUIREMENTS.md`).
+
+## POST /api/v1/portfolio/plan
+Ranks `Buy` signals by risk-adjusted quality, allocates capital under position and sector caps, reports constraint alerts.
+Body: `capital` (> 0, required), `symbols` (optional list), `max_holdings` (1-50), `max_position_pct` (0-100), `allocation_mode` (`equal` | `confidence_weighted`), `save` (bool), `portfolio_name`.
+```json
+{"capital": 1000000, "max_holdings": 5, "save": false}
+```
+```json
+{"capital": 1000000.0,
+ "allocations": [{"symbol": "DEMOTEXT", "sector": "Textile", "rank": 1, "weight_pct": 15.0, "amount_bdt": 149972.97, "quantity": 3129,
+                  "entry": 47.93, "stop_loss": 46.28, "targets": [51.24, 52.89], "risk_score": 7.1, "confidence": 83.2}],
+ "cash": 850027.03,
+ "alerts": [{"type": "position_cap_binding", "message": "Every position is at the 15% cap; the rest stays in cash."}],
+ "risk_summary": {"total_risk_bdt": 5162.85, "total_risk_pct": 0.52, "invested_pct": 15.0},
+ "ranked": ["..."], "skipped": [], "signals_evaluated": 6}
+```
+Alert types: `max_holdings`, `sector_cap`, `position_cap_binding`, `no_candidates`.
+
+## GET /api/v1/portfolio?name=default
+Saved plan: `{"portfolio_name": "default", "positions": [{"symbol", "status", "rank", "target_weight", "quantity", "avg_cost"}]}`.
+
+## GET /api/v1/model/info
+Latest training report (proxy to the model service): per-target walk-forward metrics for the model and both baselines, per-fold results, failure cases, gate result, `synthetic_share`. `404` if untrained, `503` if the model service is down.
+
+## POST /api/v1/model/train
+Retrains on the data currently in the database (takes seconds to a few minutes). Returns the same report as `/model/info`. `422` if there is not enough data.
+
+## GET /api/v1/audit?limit=50
+Recent system events (`validation_reject`, `portfolio_saved`, `model_train_requested`, ...).
+
+## Model service (internal, port 8001)
+`GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.
