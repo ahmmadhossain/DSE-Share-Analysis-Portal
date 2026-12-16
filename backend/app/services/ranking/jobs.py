@@ -23,6 +23,7 @@ class RankingJob:
         self._thread: threading.Thread | None = None
         self.next_check: datetime | None = None
         self.last_cycle: dict | None = None
+        self.after_cycle = None  # optional callable run after each cycle (the daily AI fund manager report)
 
     def trigger(self) -> None:
         """Called after a successful DSE update: run a cycle now."""
@@ -37,12 +38,17 @@ class RankingJob:
                 out["train"] = service.train(conn)
             out["daily"] = service.daily(conn)
             self.last_cycle = {"at": store.now()} | out
-            return out
         except Exception:
             log.exception("ranking cycle crashed")
-            return {"status": "failed"}
+            out = {"status": "failed"}
         finally:
             conn.close()
+        if self.after_cycle:
+            try:
+                self.after_cycle()
+            except Exception:
+                log.exception("after-cycle hook failed")
+        return out
 
     def _loop(self) -> None:
         if self._stop.wait(self.startup_delay_s):

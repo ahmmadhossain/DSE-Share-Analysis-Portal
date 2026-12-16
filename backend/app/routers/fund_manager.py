@@ -1,8 +1,9 @@
 """AI fund manager API: start a run, read reports, history and the agent's track record.
 
-Running the agent spends money with the configured model provider, so POST /fund-manager/run is rate limited
-(FUND_MANAGER_RUNS_PER_HOUR), allows one run at a time and reuses today's report unless force=true. Like every other
-endpoint it sits behind API_KEY when that is set."""
+Running the agent spends money with the configured model provider, so a report is made at most once per data day and
+saved: GET /fund-manager/latest and the page show the saved report, and POST /fund-manager/run makes no model call while
+no newer prices have arrived. A manual run needs confirm_cost=true, is rate limited (FUND_MANAGER_RUNS_PER_HOUR) and
+allows one run at a time. Like every other endpoint it sits behind API_KEY when that is set."""
 
 from __future__ import annotations
 
@@ -21,13 +22,19 @@ router = APIRouter(prefix="/api/v1/fund-manager", tags=["AI fund manager"])
 
 
 class RunRequest(BaseModel):
-    force: bool = Field(False, description="Run again even if today's data was already analysed (costs another run)")
+    confirm_cost: bool = Field(
+        False,
+        description="Confirms that a new report makes paid model calls. Without it the answer is confirm_required. "
+        "It never forces a second report for the same data: while no newer prices exist the saved report is returned.",
+    )
+    force: bool = Field(False, description="Deprecated alias of confirm_cost (no longer re-runs unchanged data)")
 
 
 @router.get("/status", summary="Whether the AI fund manager is configured, its limits, and the latest run")
 def fm_status(request: Request, conn=Depends(get_conn)):
     client = getattr(request.app.state, "llm_client", None)
     runs = fund_manager_store.list_runs(conn, 1)
+    fresh = fund_manager.freshness(conn, client)
     return {
         "configured": client is not None,
         "model": settings.LLM_MODEL or None,
@@ -44,6 +51,13 @@ def fm_status(request: Request, conn=Depends(get_conn)):
         },
         "auto_run": settings.FUND_MANAGER_AUTO_RUN,
         "last_run": runs[0] if runs else None,
+        "saved_report": fresh["saved_report"],
+        "is_current": fresh["is_current"],
+        "new_data_since_report": fresh["new_data_since_report"],
+        "refresh_allowed": fresh["refresh_allowed"],
+        "refresh_reason": fresh["refresh_reason"],
+        "estimated_cost_usd": fresh["estimated_cost_usd"],
+        "data": fresh["data"],
         "disclaimer": fund_manager.DISCLAIMER,
     }
 
@@ -61,13 +75,21 @@ def fm_run(request: Request, req: RunRequest | None = None, conn=Depends(get_con
         fund_manager.Limits.from_settings(settings),
         settings.FUND_MANAGER_RUNS_PER_HOUR,
         trigger="user",
-        force=req.force,
+        confirm_cost=req.confirm_cost or req.force,
     )
     if out["status"] == "not_configured":
         raise HTTPException(503, out["message"])
     if out["status"] == "rate_limited":
         raise HTTPException(429, out["message"])
     return out
+
+
+@router.get("/latest", summary="The saved report to show (no model call), with the data it was made from and whether newer data exists")
+def fm_latest(request: Request, conn=Depends(get_conn)):
+    fresh = fund_manager.freshness(conn, getattr(request.app.state, "llm_client", None))
+    saved = fresh.pop("saved_report")
+    fresh["run"] = fund_manager_store.get_run(conn, saved["id"]) if saved else None
+    return fresh | {"disclaimer": fund_manager.DISCLAIMER}
 
 
 @router.get("/runs", summary="Past runs, newest first")

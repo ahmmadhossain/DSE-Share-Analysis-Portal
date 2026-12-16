@@ -96,8 +96,20 @@ def warm_cache(app: FastAPI, then_fund_manager: bool = False) -> None:
     threading.Thread(target=job, name="warm-signal-cache", daemon=True).start()
 
 
-def run_fund_manager(app: FastAPI, conn) -> None:
-    """FUND_MANAGER_AUTO_RUN: one scheduled analysis per trading day, after the update and the signal scan."""
+def run_fund_manager(app: FastAPI, conn=None) -> None:
+    """FUND_MANAGER_AUTO_RUN: one scheduled report per data day. Called after each Top 10 cycle (so the report sees the
+    day's list) or after the signal scan when the ranking job is off. Makes no model call when the latest prices already
+    have a saved report or the day's scheduled attempt was made."""
+    own = conn is None
+    conn = conn or get_connection(settings.DB_PATH)
+    try:
+        _run_fund_manager(app, conn)
+    finally:
+        if own:
+            conn.close()
+
+
+def _run_fund_manager(app: FastAPI, conn) -> None:
     out = fund_manager.start(
         conn,
         settings.DB_PATH,
@@ -123,12 +135,13 @@ def make_llm_client():
 
 
 def after_update(app: FastAPI, auto_fm: bool) -> None:
-    """After a successful DSE update: warm the signal cache (then the scheduled fund manager run), and evaluate and
-    remake the Top 10 list."""
-    if settings.WARM_SIGNAL_CACHE or auto_fm:
-        warm_cache(app, auto_fm)
-    if getattr(app.state, "ranking_job", None):
-        app.state.ranking_job.trigger()
+    """After a successful DSE update: warm the signal cache, evaluate and remake the Top 10 list, then (auto_fm) make
+    the day's fund manager report: after the Top 10 cycle when the ranking job runs, else after the signal scan."""
+    job = getattr(app.state, "ranking_job", None)
+    if settings.WARM_SIGNAL_CACHE or (auto_fm and not job):
+        warm_cache(app, auto_fm and not job)
+    if job:
+        job.trigger()
 
 
 @asynccontextmanager
@@ -145,6 +158,8 @@ async def lifespan(app: FastAPI):
     finally:
         conn.close()
     app.state.ranking_job = RankingJob(settings.DB_PATH) if ranking_config.RANK_AUTO else None
+    if app.state.ranking_job and auto_fm:  # also covers updates made outside the scheduler and a missed day at start-up
+        app.state.ranking_job.after_cycle = lambda: run_fund_manager(app)
     app.state.scheduler = None
     if settings.AUTO_UPDATE:
         app.state.scheduler = DailyUpdater(

@@ -51,7 +51,7 @@ services:
       FUND_MANAGER_MAX_STEPS: ${FUND_MANAGER_MAX_STEPS:-10}
       FUND_MANAGER_MAX_COST_USD: ${FUND_MANAGER_MAX_COST_USD:-0.60}
       FUND_MANAGER_RUNS_PER_HOUR: ${FUND_MANAGER_RUNS_PER_HOUR:-4}
-      FUND_MANAGER_AUTO_RUN: ${FUND_MANAGER_AUTO_RUN:-false}
+      FUND_MANAGER_AUTO_RUN: ${FUND_MANAGER_AUTO_RUN:-true}
       TZ: Asia/Dhaka
     volumes:
       - ./data:/data                 # SQLite database + seed file (owned by uid 1000, the container user)
