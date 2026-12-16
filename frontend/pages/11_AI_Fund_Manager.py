@@ -76,55 +76,99 @@ def show_report(run: dict) -> None:
             st.dataframe(pd.DataFrame(run["trace"]), hide_index=True, use_container_width=True)
 
 
-tab_run, tab_hist, tab_track = st.tabs(["Today's analysis", "History", "Track record"])
+tab_run, tab_hist, tab_track = st.tabs(["Latest report", "History", "Track record"])
+
+
+def saved_at_dhaka(utc: str | None) -> str:
+    """finished_at is stored in UTC by SQLite; show it in Dhaka time."""
+    if not utc:
+        return "-"
+    t = pd.Timestamp(utc).tz_localize("UTC").tz_convert("Asia/Dhaka")
+    return t.strftime("%d %b %Y, %I:%M %p") + " (Dhaka)"
+
+
+def freshness_line(run: dict) -> None:
+    top10 = f" · Top 10 list of {run['top10_as_of']}" if run.get("top10_as_of") else ""
+    models = f" · models: {run['models_used']}" if run.get("models_used") else f" · model: {run.get('model')}"
+    st.markdown(
+        f"**Report as of {run.get('as_of') or '-'}** (prices of that trading day{top10}), saved {saved_at_dhaka(run.get('finished_at'))}"
+        f" · cost ${run.get('cost_usd') or 0:.3f}{models}"
+    )
+
 
 with tab_run:
     if not status["configured"]:
         st.info(
             "The AI fund manager is off. To turn it on, put `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` in the server's "
-            "`.env` file and restart (see README). The rest of the portal works without it."
+            "`.env` file and restart (see README). The rest of the portal works without it. Saved reports are still shown."
         )
-    else:
-        lim = status["limits"]
+    lim = status["limits"]
+    if status["configured"]:
         st.caption(
-            f"Report by **{status['model']}**, research by **{status['research_model']}**, at {status['provider_host']} · at most {lim['max_steps']} model calls and "
-            f"${lim['max_cost_usd']:.2f} per run · {lim['runs_per_hour']} runs per hour · one report per trading day is reused."
+            f"Report by **{status['model']}**, research by **{status['research_model']}**, at {status['provider_host']} · "
+            f"at most {lim['max_steps']} model calls and ${lim['max_cost_usd']:.2f} per run · "
+            + ("made automatically once a day after the DSE update · " if status.get("auto_run") else "")
+            + "the saved report is reused, with no model call, until new market data arrives."
         )
-        b1, b2 = st.columns([1, 1])
-        run_clicked = b1.button("▶️ Run analysis", type="primary", disabled=status["running"], use_container_width=True)
-        force = b2.checkbox("Run again even if today is already analysed (costs another run)")
-        if run_clicked:
-            out = guard(call, "POST", "/api/v1/fund-manager/run", json={"force": force}, timeout=60)
-            if out:
-                st.session_state["fm_run_id"] = out.get("run_id")
-                if out["status"] == "cached":
-                    st.toast(out["message"])
-                elif out["status"] == "busy":
-                    st.toast("A run is already in progress.")
-        run_id = st.session_state.get("fm_run_id") or (status.get("last_run") or {}).get("id")
-        if run_id:
-            run = guard(call, "GET", f"/api/v1/fund-manager/runs/{run_id}", timeout=60)
-            if run and run["status"] == "running":
-                with st.spinner("Researching the market… this takes one to three minutes."):
-                    for _ in range(90):
-                        time.sleep(4)
-                        run = guard(call, "GET", f"/api/v1/fund-manager/runs/{run_id}", timeout=60)
-                        if not run or run["status"] != "running":
-                            break
-                st.rerun()
-            if run:
-                show_report(run)
-        else:
-            st.caption("No analysis yet. Press **Run analysis**.")
+    run_id = st.session_state.get("fm_run_id") or (status.get("saved_report") or {}).get("id")
+    run = guard(call, "GET", f"/api/v1/fund-manager/runs/{run_id}", timeout=60) if run_id else None
+    if run and run["status"] == "running":
+        with st.spinner("Researching the market… this takes one to three minutes."):
+            for _ in range(90):
+                time.sleep(4)
+                run = guard(call, "GET", f"/api/v1/fund-manager/runs/{run_id}", timeout=60)
+                if not run or run["status"] != "running":
+                    break
+        st.session_state.pop("fm_run_id", None)
+        st.rerun()
+
+    data = status.get("data") or {}
+    if status.get("is_current"):
+        st.success(f"Up to date: no new market data since this report (latest prices: {data.get('price_date')}). No model call is made.")
+    elif status.get("new_data_since_report"):
+        st.info(
+            f"New market data ({data.get('price_date')}) has arrived since this report."
+            + (" The daily run will make a fresh report after the update, or refresh it below." if status.get("auto_run") else "")
+        )
+
+    if status.get("running"):
+        st.info("A new report is being made right now (one to three minutes). Reload the page to see it.")
+
+    if status["configured"]:
+        with st.expander("Refresh the report (paid model call)", expanded=not status.get("saved_report")):
+            cost = status.get("estimated_cost_usd")
+            cost_txt = f"about ${cost:.2f}" if cost else "a few cents to a few tens of cents"
+            if not status.get("refresh_allowed"):
+                st.caption(f"Refresh is not available: {status.get('refresh_reason')}.")
+            confirm = st.checkbox(
+                f"I understand a new report makes paid model calls ({cost_txt})",
+                disabled=not status.get("refresh_allowed"),
+            )
+            if st.button(
+                "🔄 Refresh report", type="primary", disabled=not (status.get("refresh_allowed") and confirm), use_container_width=True
+            ):
+                out = guard(call, "POST", "/api/v1/fund-manager/run", json={"confirm_cost": True}, timeout=60)
+                if out:
+                    if out["status"] in ("started", "finished"):
+                        st.session_state["fm_run_id"] = out.get("run_id")
+                        st.rerun()
+                    st.toast(out.get("message") or out["status"])
+
+    if run:
+        if run.get("status") in ("ok", "no_candidate"):
+            freshness_line(run)
+        show_report(run)
+    else:
+        st.caption("No saved report yet." + (" It is made after the next DSE update, or use Refresh." if status["configured"] else ""))
 
 with tab_hist:
     hist = guard(call, "GET", "/api/v1/fund-manager/runs", params={"limit": 60}, timeout=30)
     if hist and hist["runs"]:
         df = pd.DataFrame(hist["runs"])
         df["symbols"] = df["symbols"].apply(lambda s: ", ".join(s) if s else "—")
-        cols = ["id", "created_at", "as_of", "trigger", "status", "risk_level", "symbols", "steps", "cost_usd", "model"]
+        cols = ["id", "created_at", "as_of", "trigger", "status", "risk_level", "symbols", "steps", "cost_usd", "models_used"]
         st.dataframe(
-            df[cols],
+            df[[c for c in cols if c in df.columns]],
             hide_index=True,
             use_container_width=True,
             column_config={"cost_usd": st.column_config.NumberColumn("Cost (USD)", format="%.4f"), "risk_level": "Market risk"},
