@@ -65,5 +65,6 @@ FUND_MANAGER_RUNS_PER_HOUR = int(os.getenv("FUND_MANAGER_RUNS_PER_HOUR", "4"))  
 # Used to estimate the cost when the provider does not report it (USD per million tokens; defaults: list price of a large model)
 LLM_PRICE_INPUT_PER_M = float(os.getenv("LLM_PRICE_INPUT_PER_M", "5"))
 LLM_PRICE_OUTPUT_PER_M = float(os.getenv("LLM_PRICE_OUTPUT_PER_M", "25"))
-# true: run the fund manager once a day after the scheduled DSE update (costs one run a day)
-FUND_MANAGER_AUTO_RUN = os.getenv("FUND_MANAGER_AUTO_RUN", "false").lower() == "true"
+# true (default; only when LLM_API_KEY is set): make the day's report once, right after the daily DSE update and the Top 10
+# list. It is saved and reused, with no model call, until newer prices arrive. false: reports are made only by hand.
+FUND_MANAGER_AUTO_RUN = os.getenv("FUND_MANAGER_AUTO_RUN", "true").lower() == "true"

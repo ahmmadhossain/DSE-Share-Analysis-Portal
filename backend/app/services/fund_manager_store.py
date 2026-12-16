@@ -26,8 +26,13 @@ def _r(x, nd: int = 2):
 
 
 # ------------------------------------------------------------------------------------------------------ writes
-def create_run(conn: sqlite3.Connection, trigger: str, model: str, as_of: str | None) -> int:
-    cur = conn.execute("INSERT INTO fund_manager_runs (trigger, model, status, as_of) VALUES (?,?, 'running', ?)", (trigger, model, as_of))
+def create_run(
+    conn: sqlite3.Connection, trigger: str, model: str, as_of: str | None, data_key: str | None = None, top10_as_of: str | None = None
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO fund_manager_runs (trigger, model, status, as_of, data_key, top10_as_of) VALUES (?,?, 'running', ?,?,?)",
+        (trigger, model, as_of, data_key, top10_as_of),
+    )
     conn.commit()
     return int(cur.lastrowid)
 
@@ -38,7 +43,7 @@ def finish_run(
     report = report or {}
     conn.execute(
         """UPDATE fund_manager_runs SET finished_at=datetime('now'), status=?, risk_level=?, market_view=?, summary=?, report_json=?,
-             steps=?, prompt_tokens=?, completion_tokens=?, cost_usd=?, trace_json=?, error=? WHERE id=?""",
+             steps=?, prompt_tokens=?, completion_tokens=?, cost_usd=?, trace_json=?, error=?, models_used=? WHERE id=?""",
         (
             status,
             report.get("market_risk"),
@@ -51,6 +56,7 @@ def finish_run(
             round(usage.get("cost_usd", 0.0), 6),
             json.dumps(trace),
             (error or "")[:500] or None,
+            ", ".join(f"{m} ({n})" for m, n in (usage.get("models") or {}).items()) or None,  # model (calls)
             run_id,
         ),
     )
@@ -89,7 +95,11 @@ def fail_stale_runs(conn: sqlite3.Connection) -> None:
 
 
 # ------------------------------------------------------------------------------------------------------- reads
-RUN_COLS = "id, created_at, finished_at, as_of, trigger, model, status, risk_level, summary, steps, prompt_tokens, completion_tokens, cost_usd, error"
+RUN_COLS = (
+    "id, created_at, finished_at, as_of, trigger, model, status, risk_level, summary, steps, prompt_tokens, completion_tokens, "
+    "cost_usd, error, data_key, top10_as_of, models_used"
+)
+REPORT_STATUSES = ("ok", "no_candidate")  # runs that produced a report (failed and capped runs did not)
 
 
 def list_runs(conn: sqlite3.Connection, limit: int = 30) -> list[dict]:
@@ -131,15 +141,40 @@ def get_run(conn: sqlite3.Connection, run_id: int, evaluate: bool = True) -> dic
     return d
 
 
-def cached_run(conn: sqlite3.Connection, as_of: str | None, model: str) -> dict | None:
-    """Today's finished run for the same data and model (runs are cached per trading day)."""
+def cached_run(conn: sqlite3.Connection, as_of: str | None) -> dict | None:
+    """The saved report for this data day, whatever model wrote it: one paid report per trading day, reused until
+    newer prices arrive."""
     if not as_of:
         return None
     row = conn.execute(
-        "SELECT id FROM fund_manager_runs WHERE as_of=? AND model=? AND status IN ('ok','no_candidate') ORDER BY id DESC LIMIT 1",
-        (as_of, model),
+        f"SELECT {RUN_COLS} FROM fund_manager_runs WHERE as_of=? AND status IN ('ok','no_candidate') ORDER BY id DESC LIMIT 1",  # nosec B608
+        (as_of,),
     ).fetchone()
     return dict(row) if row else None
+
+
+def latest_report(conn: sqlite3.Connection) -> dict | None:
+    """The newest run that produced a report (shown until a newer one exists)."""
+    row = conn.execute(
+        f"SELECT {RUN_COLS} FROM fund_manager_runs WHERE status IN ('ok','no_candidate') ORDER BY as_of DESC, id DESC LIMIT 1"  # nosec B608
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def attempts(conn: sqlite3.Connection, as_of: str | None, trigger: str | None = None) -> int:
+    """Runs already started for this data day (any outcome), optionally only by one trigger."""
+    q, args = "SELECT COUNT(*) FROM fund_manager_runs WHERE as_of=?", [as_of]
+    if trigger:
+        q, args = q + " AND trigger=?", args + [trigger]
+    return int(conn.execute(q, args).fetchone()[0])
+
+
+def typical_cost(conn: sqlite3.Connection, n: int = 5) -> float | None:
+    """Average cost of the last n runs that produced a report: what one more run is likely to cost."""
+    rows = conn.execute(
+        "SELECT cost_usd FROM fund_manager_runs WHERE status IN ('ok','no_candidate') AND cost_usd > 0 ORDER BY id DESC LIMIT ?", (n,)
+    ).fetchall()
+    return round(sum(r[0] for r in rows) / len(rows), 4) if rows else None
 
 
 def running_run(conn: sqlite3.Connection) -> int | None:

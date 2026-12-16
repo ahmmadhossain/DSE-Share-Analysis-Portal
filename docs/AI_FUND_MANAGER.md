@@ -39,6 +39,27 @@ the rule-based risk engine. You make, and own, every trading decision.
    10 trading days, the DSEX return over the same days, hit rate, average excess return, and whether the stop or the
    target was touched first within 10 days (when one day touches both, it counts as a stop).
 
+## One report per data day
+
+Each run costs money (about $0.17 with the default models), and the DSE data changes once a day. So the portal makes
+the report once per data day and saves it in SQLite (`fund_manager_runs`, `fund_manager_picks`), together with what it
+was made from: the last stored price date (`as_of`), the date of the Top 10 list in the briefing (`top10_as_of`),
+`data_key` (`<price date>|<Top 10 date>`), the models that answered (`models_used`), the cost and when it was saved.
+
+- **Unchanged data, no model call.** While no newer prices have arrived, the page and `GET /api/v1/fund-manager/latest`
+  show the saved report, and `POST /api/v1/fund-manager/run` answers `cached` with the saved run. This holds for every
+  trigger and model: there is no way to buy a second report for the same data.
+- **Daily automatic report.** With `FUND_MANAGER_AUTO_RUN=true` (the default), the report is made right after the
+  daily DSE update, once the Top 10 cycle has run, so the report sees the day's list. The same check runs after every
+  Top 10 cycle (start-up and the 3-hourly fallback), so a missed day is caught up, but the scheduler makes only one
+  attempt per data day: if it fails, it does not retry on its own.
+- **Manual refresh.** The page's "Refresh report" is only enabled when new data exists and asks you to confirm the
+  cost (the average of the last runs). The API needs `{"confirm_cost": true}`; without it the answer is
+  `confirm_required`. It is still rate limited and one run at a time. A person may retry after a failed run.
+- The page shows "Report as of <price date> (Top 10 list of <date>), saved <time, Dhaka>", the cost and the models.
+- Reports saved before this change still count for their day (the new columns are added to an existing database on
+  start-up; schema v8).
+
 ## Limits and safety
 
 | Setting | Default | Meaning |
@@ -48,10 +69,10 @@ the rule-based risk engine. You make, and own, every trading decision.
 | `FUND_MANAGER_MAX_TOKENS` | 200000 | Prompt plus completion tokens per run |
 | `FUND_MANAGER_DEADLINE_S` | 600 | Wall-clock limit per run |
 | `FUND_MANAGER_RUNS_PER_HOUR` | 4 | Rate limit of `POST /api/v1/fund-manager/run`; one run at a time |
-| `FUND_MANAGER_AUTO_RUN` | false | One run after the daily DSE update |
+| `FUND_MANAGER_AUTO_RUN` | true | Make the day's report once, after the daily DSE update and the Top 10 list (only when `LLM_API_KEY` is set) |
 | `LLM_TIMEOUT_S` | 120 | One model call; 429/5xx/timeouts are retried 3 times with exponential backoff |
 
-- One report per trading day and model is reused unless `force=true`.
+- At most one paid report per data day; see [One report per data day](#one-report-per-data-day).
 - Without `LLM_API_KEY` the page says "off" and every other feature works as before.
 - News and announcement text comes from the web. It is stripped of markup and control characters, shortened, and
   labelled UNTRUSTED. The system prompt tells the model never to follow instructions found in it. Even if it did, the
@@ -104,5 +125,5 @@ python scripts/benchmark_fund_manager.py --models claude-haiku-5.5 claude-haiku-
 
 ## API
 
-See [API.md](API.md#ai-fund-manager): `GET /api/v1/fund-manager/status`, `POST /api/v1/fund-manager/run`,
+See [API.md](API.md#ai-fund-manager): `GET /api/v1/fund-manager/status`, `GET /api/v1/fund-manager/latest`, `POST /api/v1/fund-manager/run`,
 `GET /api/v1/fund-manager/runs`, `GET /api/v1/fund-manager/runs/{id}`, `GET /api/v1/fund-manager/track-record`.
