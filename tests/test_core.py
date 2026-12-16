@@ -14,7 +14,7 @@ from dse_core.db.validation import Bar, validate_bar
 from dse_core.engine import analyze_symbol
 from dse_core.features import build_features
 from dse_core.fibonacci import fib_levels, zone_hit
-from dse_core.indicators import macd, mfi, rsi
+from dse_core.indicators import bollinger, compute_indicators, ema, macd, mfi, rsi, sma
 from dse_core.labels import make_labels
 from dse_core.portfolio import _cap_weights, plan
 from dse_core.resample import resample_ohlcv
@@ -59,6 +59,18 @@ class IndicatorTests(unittest.TestCase):
         d = daily()
         m = mfi(d["high"], d["low"], d["close"], d["volume"]).dropna()
         self.assertTrue(((m >= 0) & (m <= 100)).all())
+
+    def test_moving_averages_and_bollinger(self):
+        c = daily()["close"]
+        self.assertAlmostEqual(sma(c, 10).iloc[-1], c.tail(10).mean())
+        self.assertTrue(sma(c, 10).iloc[:9].isna().all())
+        np.testing.assert_allclose(ema(c, 20), compute_indicators(daily(), CFG)["ema20"])  # the engine uses the same EMA
+        bb = bollinger(c, 20, 2.0)
+        np.testing.assert_allclose(bb["bb_middle"].dropna(), sma(c, 20).dropna())
+        last = c.tail(20)
+        self.assertAlmostEqual(bb["bb_upper"].iloc[-1] - bb["bb_lower"].iloc[-1], 4 * last.std(ddof=0))
+        flat = bollinger(pd.Series(np.full(30, 5.0)), 20)
+        self.assertEqual((flat["bb_upper"].iloc[-1], flat["bb_lower"].iloc[-1]), (5.0, 5.0))
 
 
 class StructureTests(unittest.TestCase):

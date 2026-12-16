@@ -62,6 +62,7 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **Price board** | Every active share's last session in one table: LTP, change and change %, open/high/low, volume, value and trades; search, sector and category (A/B/N/Z/SME) filters, a gainers/losers/unchanged/not-traded switch with counts, sortable columns, colour-coded changes, a per-sector view and optional auto-refresh |
 | **Sector performance** | Heatmap of every sector (tile size = turnover, colour = change %), breadth, and median returns by period |
 | **Screener** | Filter all shares by price, change, RSI, volume spike, 52-week position, sector, category and signal; save filters by name; ready-made presets |
+| **Interactive chart** | Candlestick chart per share with zoom, pan, crosshair and tooltips; Daily / Weekly / Monthly; SMA, EMA and Bollinger overlays; volume, RSI and MACD panels; the engines' swing points (HH/HL/LH/LL), Fibonacci levels, stored signal history and today's signal with stop and targets; Adjusted / Unadjusted; type-to-search shares and a shareable `?symbol=` link; horizontal lines, a trendline and the toolbar's sketch tools |
 | **Stock page** | 52-week high/low and position in the range, 7-day to 1-year and YTD returns, 30-day liquidity; Adjusted / Unadjusted price toggle |
 | **Watchlist and portfolio tracker** | Named watchlists with the latest price, RSI and signal; a buy/sell journal with average cost and unrealised/realised profit and loss, adjusted for bonus and rights issues |
 
@@ -212,6 +213,8 @@ always shows the current report. Details, failure cases and caveats: [docs/MODEL
 ## Limitations
 
 - Single user, no authentication.
+- The chart page has no intraday view (the data is end-of-day). Lines sketched with the chart toolbar are not saved;
+  the horizontal lines and trendline set on the page last for the browser session only.
 - The first full-market scan after new data takes about 1.5 minutes (~0.2 s per share); results are cached until a
   share's data changes, and the scheduler warms the cache after each update.
 - The DSE archive endpoint is the website's internal API. If DSE changes it, the updater fails visibly (sidebar,

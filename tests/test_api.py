@@ -130,6 +130,20 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/market/price-board", params={"status": "up"}).status_code, 422)
         self.assertEqual(self.client.get("/api/v1/market/price-board", params={"category": "X"}).status_code, 422)
 
+    def test_chart(self):
+        b = self.client.get("/api/v1/chart/GP", params={"limit": 120, "sma": [10, 30], "ema": 20}).json()
+        self.assertEqual((b["symbol"], b["timeframe"], b["bars"]), ("GP", "D", 120))
+        self.assertEqual(b["last_date"], b["candles"]["datetime"][-1])
+        self.assertEqual(set(b["overlays"]), {"sma10", "sma30", "ema20", "bb_upper", "bb_middle", "bb_lower"})
+        self.assertEqual(len(b["panels"]["rsi"]), 120)
+        self.assertIn(b["engine"]["signal"]["action"], ("Buy", "Sell", "Hold", "Watchlist"))
+        self.assertLess(b["engine"]["plan"]["stop_loss"], b["engine"]["plan"]["entry"])
+        w = self.client.get("/api/v1/chart/GP", params={"timeframe": "W", "engine": "false", "adjusted": "false"}).json()
+        self.assertEqual((w["timeframe"], w["adjusted"], w["engine"]), ("W", False, None))
+        self.assertEqual(self.client.get("/api/v1/chart/GP", params={"timeframe": "H"}).status_code, 422)
+        self.assertEqual(self.client.get("/api/v1/chart/GP", params={"sma": 1}).status_code, 422)
+        self.assertEqual(self.client.get("/api/v1/chart/NOSUCH").status_code, 404)
+
     def test_screener_and_saved_screens(self):
         r = self.client.post("/api/v1/screener", json={"filters": {"sectors": ["Bank"]}}).json()
         self.assertEqual([x["symbol"] for x in r["rows"]], ["BRACBANK"])
