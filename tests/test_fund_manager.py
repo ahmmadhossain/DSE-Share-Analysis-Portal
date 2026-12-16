@@ -410,11 +410,18 @@ class StoreAndTrackRecordTests(unittest.TestCase):
 
 class MigrationTests(unittest.TestCase):
     def test_v7_database_gets_the_new_columns_and_keeps_its_runs(self):
+        import sqlite3
+
         from dse_core.db import connection
 
-        conn = build_db()
-        for col in ("data_key", "top10_as_of", "models_used"):
-            conn.execute(f"ALTER TABLE fund_manager_runs DROP COLUMN {col}")  # as a v7 database
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(  # the v7 table, before data_key / top10_as_of / models_used
+            """CREATE TABLE fund_manager_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+               finished_at TEXT, as_of TEXT, trigger TEXT NOT NULL DEFAULT 'user', model TEXT, status TEXT NOT NULL, risk_level TEXT,
+               market_view TEXT, summary TEXT, report_json TEXT, steps INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0,
+               completion_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0, trace_json TEXT, error TEXT)"""
+        )
         conn.execute("INSERT INTO fund_manager_runs (trigger, model, status, as_of, cost_usd) VALUES ('user','m','ok','2025-01-02',0.2)")
         conn.commit()
         self.assertEqual(connection.init_db(conn), 8)
