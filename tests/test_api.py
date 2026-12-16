@@ -213,6 +213,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.delete(f"/api/v1/trades/{trades[0]['id']}").status_code, 204)
         self.assertEqual(self.client.get("/api/v1/holdings", params={"portfolio_name": "api test"}).json()["positions"], [])
 
+    def test_news_and_company_data(self):
+        from app.services import company_data
+        from app.services.dse_company import Announcement
+
+        st = self.client.get("/api/v1/news/status").json()
+        self.assertFalse(st["auto_update"])  # follows AUTO_UPDATE=false: no requests to the DSE site in tests
+        conn = sqlite3.connect(settings.DB_PATH)
+        conn.row_factory = sqlite3.Row
+        company_data.store_announcements(
+            conn, [Announcement("GP", "2025-02-02", "Q2 Financials", "EPS was Tk. 10.00 as against Tk. 8.00", "Financials")]
+        )
+        conn.close()
+        feed = self.client.get("/api/v1/news", params={"symbol": "GP", "event_type": "earnings"}).json()
+        self.assertEqual((feed["count"], feed["items"][0]["sentiment_label"]), (1, "positive"))
+        self.assertEqual(self.client.get("/api/v1/news", params={"event_type": "gossip"}).status_code, 422)
+        ev = self.client.get("/api/v1/company/GP/events", params={"horizons": [1, 5]}).json()
+        self.assertEqual(ev["horizons"], [1, 5])
+        self.assertEqual(ev["events"][0]["status"], "ok")
+        self.assertIn("car_5", ev["events"][0])
+        self.assertEqual(self.client.get("/api/v1/company/GP/events", params={"horizons": [0]}).status_code, 422)
+        self.assertEqual(self.client.get("/api/v1/company/NOPE/events").status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/company/GP/financials").status_code, 404)  # no company page read yet
+        study = self.client.get("/api/v1/events/study", params={"since": "2020-01-01"}).json()
+        self.assertEqual(study["events_measured"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

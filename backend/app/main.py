@@ -16,6 +16,7 @@ from dse_core.db import get_connection, init_db
 from . import settings
 from .routers import chart as chart_routes
 from .routers import market as market_routes
+from .routers import news as news_routes
 from .routers import price_board as price_board_routes
 from .routers import screener as screener_routes
 from .routers import sectors as sector_routes
@@ -24,8 +25,9 @@ from .routers import tracker as tracker_routes
 from .routers.api import router
 from .services import analysis, dse_csv, updater
 from .services.dse_archive import DSEArchiveClient
+from .services.dse_company import DSECompanyClient
 from .services.ml_client import ModelClient
-from .services.scheduler import DailyUpdater
+from .services.scheduler import DailyUpdater, NewsUpdater
 from .services.stockchartbd import StockChartBDClient
 
 logging.basicConfig(level=settings.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -101,11 +103,19 @@ async def lifespan(app: FastAPI):
             on_success=(lambda: warm_cache(app)) if settings.WARM_SIGNAL_CACHE else None,
         )
         app.state.scheduler.start()
+    app.state.news_client_factory = lambda: DSECompanyClient(settings.DSE_BASE_URL, gap_s=settings.NEWS_REQUEST_GAP_S)
+    app.state.news_scheduler = None
+    if settings.NEWS_AUTO_UPDATE:
+        app.state.news_scheduler = NewsUpdater(
+            settings.DB_PATH, app.state.news_client_factory, settings.NEWS_POLL_MINUTES, settings.NEWS_REFRESH_TIME, settings.NEWS_SYMBOLS
+        )
+        app.state.news_scheduler.start()
     if settings.EMBED_MODEL_SERVICE:
         threading.Thread(target=bootstrap_embedded_model, name="model-bootstrap", daemon=True).start()
     yield
-    if app.state.scheduler:
-        app.state.scheduler.stop()
+    for job in (app.state.scheduler, app.state.news_scheduler):
+        if job:
+            job.stop()
 
 
 def bootstrap_embedded_model() -> None:
@@ -163,5 +173,5 @@ def health(request: Request):
 
 
 app.include_router(router)
-for feature in (chart_routes, market_routes, sector_routes, price_board_routes, screener_routes, stock_routes, tracker_routes):
+for feature in (chart_routes, market_routes, news_routes, sector_routes, price_board_routes, screener_routes, stock_routes, tracker_routes):
     app.include_router(feature.router)
