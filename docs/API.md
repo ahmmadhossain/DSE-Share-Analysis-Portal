@@ -529,5 +529,46 @@ One run with `report` (market_view, market_risk, decision, picks, no_candidate_r
 "avg_excess_pct", "beat_benchmark_pct"}, "5d": {...}, "10d": {...}}, "outcomes": {"target_first", "stop_first", "neither_in_10d", "pending",
 "target_rate_pct"}, "picks": [...], "disclaimer": "..."}`
 
+## Top 10 ranking
+Our own ranking model (see [RANKING_MODEL.md](RANKING_MODEL.md)). After each DSE end-of-day update the backend judges every stored list whose next session has arrived, then ranks the latest session and stores its Top 10 once (`top10_predictions` refuses updates and deletes). With `API_KEY` set, every endpoint below needs the `X-API-Key` header like the rest of the API. Statistical ranking, not investment advice.
+
+### GET /api/v1/ranking/top10?as_of=YYYY-MM-DD
+The latest list (or the one made from the prices of `as_of`). `p_beat` / `p_up` are calibrated probabilities that the share beats the market average / rises next session; `reasons` are the features that moved the share's score most (`effect` in units of the day's score spread, `market_pct` its percentile among all shares that day). Once judged, each pick carries `eval_date`, `ret`, `market_ret`, `excess`, `beat`, `up`, `traded`. 404 before the first list.
+```json
+{"as_of": "2026-12-15", "for_session": "next session", "model_version": "rank-20261216-223000", "evaluated": false, "result": null,
+ "model_edge_proven": true,
+ "picks": [{"rank": 1, "symbol": "ABC", "sector": "Bank", "close": 12.3, "score": 0.997, "p_beat": 0.61, "p_up": 0.55,
+            "high_confidence": true,
+            "reasons": [{"feature": "ret_1", "label": "1-day return", "effect": 0.41, "value": -0.034, "market_pct": 4.1}]}],
+ "disclaimer": "Statistical ranking for research and decision support, not investment advice. ..."}
+```
+
+### GET /api/v1/ranking/previous
+The most recent list that has been judged, with `result` = `{eval_date, hit_rate, up_rate, mean_ret, market_ret, excess}`.
+
+### GET /api/v1/ranking/history?since=&limit_days=30
+Stored lists with their outcomes, newest first.
+
+### GET /api/v1/ranking/performance?days=250&window=20
+Live track record: `hit_rate` (prediction rate: share of picks that beat the market average next session), `up_rate`, `mean_ret`, `mean_market_ret`, `mean_excess`, `days_beating_market`, the backtest's `backtest_hit_rate` and random-pick level `backtest_base_rate`, and `daily` rows with a rolling prediction rate and cumulative returns.
+
+### GET /api/v1/ranking/backtest?backtest_id=
+The walk-forward backtest behind the production model (or the one given): `summary` (days, folds, `mean_top_ret`, `mean_market_ret`, `mean_market_vw_ret`, `mean_excess` with `excess_ci95` and `excess_t`, `mean_net_ret` / `mean_net_excess` after `cost_per_side_pct`, `mean_open_entry_ret`, `hit_rate_beat_market` vs `base_rate_beat_market`, `hit_rate_up` vs `base_rate_up`, `precision_top_decile`, `rank_ic_mean` / `rank_ic_t`, `avg_turnover`, cumulative returns, drawdowns, `random_mean` / `random_p05` / `random_p95` / `p_value_vs_random`, DSEX where stored, `significant`, `beats_baselines`), `folds` (what each retrain chose) and `daily` rows.
+
+### GET /api/v1/ranking/backtests, GET /api/v1/ranking/models
+Every stored backtest (summary), and every model version with its status (`production`, `retired`, `rejected`), training window, chosen settings, backtest metrics and the promotion `decision`.
+
+### GET /api/v1/ranking/status
+Running job and progress, the last `daily` and `train` runs with errors, the production model, the latest list, lists waiting for their next session, the schedule and settings.
+
+### POST /api/v1/ranking/run
+Judge pending lists and make the latest session's list now (synchronous, under a minute). Returns `{"evaluate": {...}, "generate": {"status": "ok" | "exists" | "no_model", ...}}`.
+
+### POST /api/v1/ranking/train
+Starts the 2-year walk-forward backtest and the fit of a new model in the background (202; about 5 minutes on a PC). The new model replaces the current one only under the promotion rule. Poll `/ranking/status`.
+
+### GET /api/v1/ranking/agent
+Compact read-only view of the latest list for tool-using agents: codes, probabilities, top reasons, the backtest's key numbers and the disclaimer. In Python, `app.services.ranking.service.top10_for_agent(conn)` returns the same.
+
 ## Model service (internal, port 8001)
 `GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.
