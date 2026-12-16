@@ -1,0 +1,113 @@
+"""HTTP contract tests (need fastapi + httpx; skipped automatically when they are not installed)."""
+
+import os
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+
+_tmp = tempfile.mkdtemp()
+_fixture = os.path.join(os.path.dirname(__file__), "fixtures", "dse_sample.csv")
+os.environ.update(
+    {"DB_PATH": os.path.join(_tmp, "api.db"), "MODEL_URL": "http://127.0.0.1:1", "DSE_CSV_PATH": _fixture, "AUTO_UPDATE": "false"}
+)
+
+try:
+    from fastapi.testclient import TestClient
+
+    from app import settings
+    from app.main import app
+
+    HAVE_WEB = True
+except ImportError:  # pragma: no cover
+    HAVE_WEB = False
+
+
+@unittest.skipUnless(HAVE_WEB, "fastapi/httpx not installed")
+class ApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ctx = TestClient(app)
+        cls.client = cls.ctx.__enter__()  # runs lifespan: creates DB and imports the DSE fixture CSV
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ctx.__exit__(None, None, None)
+
+    def test_health_reports_model_unreachable_but_ok(self):
+        r = self.client.get("/health")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["status"], "ok")
+        self.assertFalse(r.json()["model"]["reachable"])
+        self.assertIn("X-Request-ID", r.headers)
+
+    def test_tickers_seeded_from_dse_csv(self):
+        body = self.client.get("/api/v1/tickers").json()
+        self.assertTrue({"GP", "SQURPHARMA", "BRACBANK", "AMCL(PRAN)"} <= {t["symbol"] for t in body["tickers"]})
+        self.assertEqual(body["synthetic_rows"], 0)
+        self.assertEqual(body["last_date"], "2025-02-26")
+
+    def test_data_status_and_symbol_with_parentheses(self):
+        st = self.client.get("/api/v1/data/status").json()
+        self.assertEqual(st["last_date"], "2025-02-26")
+        self.assertFalse(st["is_current"])
+        self.assertEqual(self.client.get("/api/v1/analysis/AMCL(PRAN)", params={"limit": 60}).status_code, 200)
+        self.assertEqual(self.client.post("/api/v1/data/demo").status_code, 404)  # demo endpoint removed
+
+    def test_analysis_shape_and_graceful_ai_fallback(self):
+        r = self.client.get("/api/v1/analysis/GP", params={"limit": 100})
+        self.assertEqual(r.status_code, 200)
+        b = r.json()
+        self.assertIsNone(b["ai"])  # model service down: rules only
+        self.assertEqual(len(b["chart"]["candles"]["close"]), 100)
+        self.assertLess(b["plan"]["stop_loss"], b["plan"]["entry"])
+
+    def test_validation_errors(self):
+        self.assertEqual(self.client.get("/api/v1/analysis/NOPE").status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/analysis/bad!symbol").status_code, 422)
+        self.assertEqual(self.client.get("/api/v1/analysis/GP", params={"timeframe": "X"}).status_code, 422)
+        self.assertEqual(self.client.get("/api/v1/analysis/GP", params={"limit": 5}).status_code, 422)
+        self.assertEqual(self.client.post("/api/v1/portfolio/plan", json={"capital": -5}).status_code, 422)
+
+    def test_signals_and_portfolio(self):
+        s = self.client.get("/api/v1/signals").json()
+        self.assertEqual(len(s["signals"]) + len(s["skipped"]), len(self.client.get("/api/v1/tickers").json()["tickers"]))
+        p = self.client.post("/api/v1/portfolio/plan", json={"capital": 1_000_000, "max_holdings": 3, "save": True}).json()
+        self.assertLessEqual(len(p["allocations"]), 3)
+        self.assertGreaterEqual(p["cash"], 0)
+
+    def test_csv_import_and_bad_csv(self):
+        csv = "symbol,date,open,high,low,close,volume\nZZZ,2025-01-05,10,11,9,10.5,1000\n"
+        r = self.client.post("/api/v1/data/import", files={"file": ("p.csv", csv, "text/csv")})
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.json()["rows_written"], 1)
+        bad = self.client.post("/api/v1/data/import", files={"file": ("p.csv", "a,b\n1,2\n", "text/csv")})
+        self.assertEqual(bad.status_code, 422)
+
+    def _daily_rows(self) -> int:
+        with sqlite3.connect(os.environ["DB_PATH"]) as c:
+            return c.execute("SELECT COUNT(*) FROM ohlcv WHERE timeframe='D'").fetchone()[0]
+
+    def test_large_dse_upload_uses_bulk_import_without_duplicates(self):
+        before = self._daily_rows()
+        with open(_fixture, "rb") as fh, mock.patch.object(settings, "SMALL_UPLOAD_BYTES", 1000):  # fixture counts as "large"
+            r = self.client.post("/api/v1/data/import", files={"file": ("dse_data.csv", fh, "text/csv")})
+        self.assertEqual(r.status_code, 201, r.text)
+        b = r.json()
+        self.assertEqual(b["file"], "dse_data.csv")  # bulk path, named after the upload, not the temp file
+        self.assertGreater(b["rows_written"], 0)
+        self.assertEqual(b["rows_rejected"], b["rows_in"] - b["rows_out"])
+        self.assertEqual(self._daily_rows(), before)  # same file again: upsert, no new rows
+
+    def test_upload_over_limit_is_413(self):
+        with mock.patch.object(settings, "MAX_UPLOAD_BYTES", 100):
+            r = self.client.post("/api/v1/data/import", files={"file": ("p.csv", "symbol,date\n" + "x" * 200, "text/csv")})
+        self.assertEqual(r.status_code, 413)
+        self.assertEqual(self.client.get("/health").status_code, 200)
+
+    def test_model_endpoints_when_service_down(self):
+        self.assertEqual(self.client.get("/api/v1/model/info").status_code, 503)
+
+
+if __name__ == "__main__":
+    unittest.main()
