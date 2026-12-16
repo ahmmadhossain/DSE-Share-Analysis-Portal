@@ -17,6 +17,7 @@ from dse_core.memory import HEAVY_JOB_LOCK, release_memory
 from dse_core.portfolio import plan as plan_portfolio
 from dse_core.resample import resample_ohlcv
 
+from . import adjustments
 from .persist import persist_signal, persist_timeframe
 
 
@@ -100,8 +101,9 @@ def run_analysis(
     return result
 
 
-def to_response(symbol: str, result: dict, chart_tf: str, limit: int) -> dict:
-    """JSON-safe shape returned by GET /analysis/{symbol}."""
+def to_response(symbol: str, result: dict, chart_tf: str, limit: int, unadjust: list[tuple[str, float]] | None = None) -> dict:
+    """JSON-safe shape returned by GET /analysis/{symbol}. With `unadjust` (the symbol's price_adjustments), the chart's
+    candles, EMAs and swing points are shown at the prices actually traded; indicators and signals stay on adjusted data."""
     per_tf = {}
     for tf, res in result["results"].items():
         sc = result["per_timeframe"][tf]
@@ -128,15 +130,28 @@ def to_response(symbol: str, result: dict, chart_tf: str, limit: int) -> dict:
         df, ind = res["df"].tail(limit), res["ind"].tail(limit)
         sw = res["swings"]
         sw = sw[sw["idx"] >= len(res["df"]) - limit]
+        f = adjustments.factors(df["datetime"], unadjust) if unadjust else np.ones(len(df))
+        prices = {k: df[k] / f for k in ("open", "high", "low", "close")}
         chart = {
             "timeframe": chart_tf,
+            "adjusted": not unadjust,
+            "adjustments": [{"ex_date": ex, "ratio": round(r, 6)} for ex, r in unadjust or []],
             "candles": {
                 "datetime": df["datetime"].astype(str).tolist(),
-                **{k: _series(df[k]) for k in ("open", "high", "low", "close", "volume")},
+                **{k: _series(v) for k, v in prices.items()},
+                "volume": _series(df["volume"] * f),
             },
-            "indicators": {k: _series(ind[k]) for k in ("rsi", "macd", "macd_signal", "macd_hist", "mfi", "rel_volume", "ema20", "ema50")},
+            "indicators": {
+                **{k: _series(ind[k]) for k in ("rsi", "macd", "macd_signal", "macd_hist", "mfi", "rel_volume")},
+                **{k: _series(ind[k] / f) for k in ("ema20", "ema50")},
+            },
             "swings": [
-                {"datetime": s.datetime, "type": s.swing_type, "price": round(float(s.price), 2), "classification": s.classification}
+                {
+                    "datetime": s.datetime,
+                    "type": s.swing_type,
+                    "price": round(float(s.price) / adjustments.factor_at(unadjust or [], str(s.datetime)), 2),
+                    "classification": s.classification,
+                }
                 for s in sw.itertuples(index=False)
             ],
         }

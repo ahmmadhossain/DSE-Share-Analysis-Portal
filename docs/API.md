@@ -69,13 +69,13 @@ curl -F "file=@prices.csv" http://localhost:8000/api/v1/data/import
 Full history: `curl -F "file=@../dse_data.csv" http://localhost:8000/api/v1/data/import` (`413` above `MAX_UPLOAD_BYTES`).
 `422` if required columns are missing: `{"detail": "missing required columns: ['open', 'high', 'low', 'volume']"}`.
 
-## GET /api/v1/ohlcv/{symbol}?timeframe=D&limit=250
-`timeframe` is `M`, `W`, `D` or `H`; `limit` 1-5000. Returns `{"symbol", "timeframe", "bars": [{"datetime", "open", "high", "low", "close", "volume", "source"}]}`; `404` if no bars.
+## GET /api/v1/ohlcv/{symbol}?timeframe=D&limit=250&adjusted=true
+`timeframe` is `M`, `W`, `D` or `H`; `limit` 1-5000; `adjusted=false` returns prices as traded (see *Adjusted and unadjusted prices*). Returns `{"symbol", "timeframe", "adjusted", "bars": [{"datetime", "open", "high", "low", "close", "volume", "source"}]}`; `404` if no bars.
 
 ## GET /api/v1/analysis/{symbol}
 Runs the full engine for one share across Monthly, Weekly and Daily (Hourly only if the database holds hourly bars), stores the results in SQLite and returns them.
 
-Query: `timeframe` (chart timeframe, default `D`), `limit` (chart bars, 20-2000, default 250), `capital` (BDT, default 1,000,000, used for position size).
+Query: `timeframe` (chart timeframe, default `D`), `limit` (chart bars, 20-2000, default 250), `capital` (BDT, default 1,000,000, used for position size), `adjusted` (default `true`; `false` shows the chart at traded prices).
 ```json
 {
   "symbol": "DEMOBANK",
@@ -341,6 +341,21 @@ The signal filters use the signals stored in `final_signals` by the scanner or t
 
 ## PUT /api/v1/screens/{name}
 Body: the filters object above. Saves or overwrites the named screen in the `saved_screens` table. `DELETE /api/v1/screens/{name}` removes it (`204`, or `404` if unknown).
+
+## GET /api/v1/stats/{symbol}?adjusted=true
+Statistics for the stock page: last session, 52-week high and low with their dates, position in the 52-week range, returns over 7, 30, 90 and 365 days and year to date, 30-day average volume and turnover. `404` if the share has no daily bars.
+```json
+{"symbol": "GP", "sector": "Telecommunication", "category": "A", "adjusted": true, "as_of": "2025-02-25",
+ "close": 344.1, "prev_close": 344.9, "change": -0.8, "change_pct": -0.232, "day_range": [342.0, 345.1], "volume": 620471.0,
+ "high_52w": 387.0, "high_52w_date": "2024-08-15", "low_52w": 221.0, "low_52w_date": "2024-06-20",
+ "pct_from_52w_high": -11.0853, "pct_from_52w_low": 55.7014, "position_in_52w_range_pct": 74.1566,
+ "returns_pct": {"7d": 0.0873, "30d": 4.2411, "90d": 7.1629, "365d": 20.0628, "ytd": 6.4995},
+ "avg_volume_30d": 328626.68, "avg_turnover_30d_bdt": 112226193.62, "all_time_high": 513.1,
+ "first_date": "2009-11-16", "bars": 3614, "adjustments": []}
+```
+
+### Adjusted and unadjusted prices
+Stored daily bars are back-adjusted for bonus, rights and split events: bars before an ex-date are multiplied by the event's ratio and volume divided by it. `adjusted=false` on `/stats/{symbol}`, `/ohlcv/{symbol}` and `/analysis/{symbol}` undoes the events recorded in `price_adjustments` (detected by the DSE updater), giving the prices actually traded. In `/analysis`, only the chart's candles, EMAs and swing points change (`chart.adjusted`, `chart.adjustments`); indicators, signals, Fibonacci levels and the risk plan always use adjusted prices. History that was already back-adjusted in `dse_data.csv` cannot be undone.
 
 ## Model service (internal, port 8001)
 `GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.

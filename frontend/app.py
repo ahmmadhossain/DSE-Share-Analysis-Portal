@@ -19,7 +19,7 @@ if not data["tickers"]:
 
 labels = {t["symbol"]: f"{t['symbol']}  ·  {t['sector'] or 'Unknown sector'}" for t in data["tickers"]}
 symbols = list(labels)
-c1, c2, c3 = st.columns([2, 2, 1])
+c1, c2, c3, c4 = st.columns([2, 2, 1, 1])
 symbol = c1.selectbox("Share", symbols, index=symbols.index("GP") if "GP" in symbols else 0, format_func=labels.get)
 tf = c2.radio(
     "Chart timeframe",
@@ -29,19 +29,67 @@ tf = c2.radio(
     format_func=lambda k: {"M": "Monthly", "W": "Weekly", "D": "Daily", "H": "Hourly"}[k],
 )
 capital = c3.number_input("Capital (BDT)", min_value=10_000, value=1_000_000, step=50_000)
+adjusted = (
+    c4.radio(
+        "Prices",
+        ["Adjusted", "Unadjusted"],
+        horizontal=True,
+        help="Adjusted: history scaled for bonus/rights issues so the chart has no artificial gaps (indicators always use this). "
+        "Unadjusted: the prices actually traded on each day, undoing the corporate actions recorded by the DSE updater.",
+    )
+    == "Adjusted"
+)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def fetch(sym, timeframe, cap, as_of):  # as_of (last stored date) busts the cache after a data refresh
-    return call("GET", f"/api/v1/analysis/{sym}", params={"timeframe": timeframe, "capital": cap, "limit": 250})
+def fetch(sym, timeframe, cap, adj, as_of):  # as_of (last stored date) busts the cache after a data refresh
+    return call("GET", f"/api/v1/analysis/{sym}", params={"timeframe": timeframe, "capital": cap, "limit": 250, "adjusted": adj})
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_stats(sym, adj, as_of):
+    return call("GET", f"/api/v1/stats/{sym}", params={"adjusted": adj})
 
 
 try:
     with st.spinner("Analysing all timeframes…"):
-        res = fetch(symbol, tf, capital, data.get("last_date"))
+        res = fetch(symbol, tf, capital, adjusted, data.get("last_date"))
+        stats = fetch_stats(symbol, adjusted, data.get("last_date"))
 except Exception as exc:  # ApiError or transport failure
     st.error(str(exc))
     st.stop()
+
+s1, s2, s3, s4, s5, s6 = st.columns(6)
+s1.metric("Last close", f"{stats['close']:,.2f}", f"{stats['change_pct']:+.2f}%" if stats["change_pct"] is not None else None)
+s2.metric(
+    "52-week high",
+    f"{stats['high_52w']:,.2f}",
+    f"{stats['pct_from_52w_high']:+.1f}% from it",
+    delta_color="off",
+    help=f"On {stats['high_52w_date']}",
+)
+s3.metric(
+    "52-week low",
+    f"{stats['low_52w']:,.2f}",
+    f"{stats['pct_from_52w_low']:+.1f}% above it",
+    delta_color="off",
+    help=f"On {stats['low_52w_date']}",
+)
+r = stats["returns_pct"]
+s4.metric("7 / 30 days", " / ".join(f"{r[k]:+.1f}%" if r[k] is not None else "–" for k in ("7d", "30d")))
+s5.metric("1 year / YTD", " / ".join(f"{r[k]:+.1f}%" if r[k] is not None else "–" for k in ("365d", "ytd")))
+s6.metric("Avg turnover, 30 days (BDT mn)", f"{(stats['avg_turnover_30d_bdt'] or 0) / 1e6:,.1f}")
+if stats["position_in_52w_range_pct"] is not None:
+    st.progress(int(stats["position_in_52w_range_pct"]), text=f"Position in the 52-week range: {stats['position_in_52w_range_pct']:.0f}%")
+if not adjusted:
+    if stats["adjustments"]:
+        st.caption(
+            "Unadjusted prices: undoing "
+            + ", ".join(f"{a['ex_date']} (x{a['ratio']:.3f})" for a in stats["adjustments"])
+            + ". Fibonacci levels, stop and targets stay on today's price scale."
+        )
+    else:
+        st.caption("No corporate actions recorded for this share since the historical file, so both views are the same.")
 
 sig, plan = res["signal"], res["plan"]
 m1, m2, m3, m4 = st.columns(4)

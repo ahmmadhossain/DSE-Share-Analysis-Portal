@@ -20,7 +20,7 @@ from dse_core.db import repository as repo
 
 from .. import settings
 from ..deps import get_conn, get_model, get_source
-from ..services import analysis, dse_csv, ingestion, updater
+from ..services import adjustments, analysis, dse_csv, ingestion, updater
 from ..services.ingestion import SYMBOL_RE
 from ..services.ml_client import ModelClient, ModelServiceError
 
@@ -206,12 +206,23 @@ def import_url(req: ImportUrlRequest, conn=Depends(get_conn)):
         os.unlink(tmp.name)
 
 
+ADJUSTED = Query(True, description="false: undo the corporate actions recorded by the DSE updater (prices as traded)")
+
+
 @router.get("/ohlcv/{symbol}", tags=["data"])
-def ohlcv(symbol: str = SYMBOL, timeframe: Timeframe = "D", limit: int = Query(250, ge=1, le=5000), conn=Depends(get_conn)):
+def ohlcv(
+    symbol: str = SYMBOL,
+    timeframe: Timeframe = "D",
+    limit: int = Query(250, ge=1, le=5000),
+    adjusted: bool = ADJUSTED,
+    conn=Depends(get_conn),
+):
     df = repo.fetch_ohlcv(conn, symbol, timeframe).tail(limit)
     if df.empty:
         raise HTTPException(404, f"no {timeframe} bars for {symbol}")
-    return {"symbol": symbol, "timeframe": timeframe, "bars": df.to_dict(orient="records")}
+    if not adjusted:
+        df = adjustments.unadjust(df, adjustments.load(conn, symbol))
+    return {"symbol": symbol, "timeframe": timeframe, "adjusted": adjusted, "bars": df.to_dict(orient="records")}
 
 
 @router.get("/analysis/{symbol}", tags=["analysis"])
@@ -220,6 +231,7 @@ def analyse(
     timeframe: Timeframe = "D",
     limit: int = Query(250, ge=20, le=2000),
     capital: float = Query(settings.DEFAULT_CAPITAL, gt=0, le=1e12),
+    adjusted: bool = ADJUSTED,
     conn=Depends(get_conn),
     model: ModelClient = Depends(get_model),
 ):
@@ -229,7 +241,7 @@ def analyse(
         raise HTTPException(404, f"unknown symbol {symbol}")
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    return analysis.to_response(symbol, result, timeframe, limit)
+    return analysis.to_response(symbol, result, timeframe, limit, None if adjusted else adjustments.load(conn, symbol))
 
 
 @router.get("/signals", tags=["analysis"])
