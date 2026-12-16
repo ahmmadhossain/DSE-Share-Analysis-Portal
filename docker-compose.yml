@@ -29,7 +29,11 @@ services:
       - db_data:/data
       # The historical file. Default: dse_data.csv next to the repository folder (override with DSE_CSV_HOST_PATH).
       - ${DSE_CSV_HOST_PATH:-../dse_data.csv}:/seed/dse_data.csv:ro
-    ports: ["${BACKEND_PORT:-8000}:8000"]
+    # The API is for this computer only by default (the UI reaches it over the compose network). Set
+    # BACKEND_BIND=0.0.0.0 to open it to your network, ideally with API_KEY set.
+    ports: ["${BACKEND_BIND:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"]
+    security_opt: ["no-new-privileges:true"]   # no privilege gain through setuid binaries
+    cap_drop: [ALL]                             # runs as uid 1000 and needs no Linux capabilities
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=4).status == 200 else 1)"]
       interval: 10s
@@ -48,6 +52,8 @@ services:
       TRAIN_MAX_BARS: ${TRAIN_MAX_BARS:-1500}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes: [db_data:/data, model_artifacts:/artifacts]
+    security_opt: ["no-new-privileges:true"]   # no privilege gain through setuid binaries
+    cap_drop: [ALL]                             # runs as uid 1000 and needs no Linux capabilities
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health', timeout=4).status == 200 else 1)"]
       interval: 10s
@@ -65,6 +71,8 @@ services:
       API_KEY: ${API_KEY:-}            # same key as the backend
       UI_PASSWORD: ${UI_PASSWORD:-}    # optional sign-in password for the web UI
     ports: ["${FRONTEND_PORT:-8501}:8501"]
+    security_opt: ["no-new-privileges:true"]   # no privilege gain through setuid binaries
+    cap_drop: [ALL]                             # runs as uid 1000 and needs no Linux capabilities
     restart: unless-stopped
 
 volumes:

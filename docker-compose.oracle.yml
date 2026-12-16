@@ -41,6 +41,8 @@ services:
       - ./data:/data                 # SQLite database + seed file (owned by uid 1000, the container user)
       - model_artifacts:/artifacts   # trained AI model
     ports: ["${FRONTEND_PORT:-8501}:8501"]
+    security_opt: ["no-new-privileges:true"]   # no privilege gain through setuid binaries
+    cap_drop: [ALL]                             # runs as uid 1000 and needs no Linux capabilities
     restart: unless-stopped          # comes back after a crash and after the VM reboots
     logging:
       driver: json-file
