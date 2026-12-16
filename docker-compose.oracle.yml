@@ -1,0 +1,39 @@
+# Oracle Cloud (or any single Linux VM) deployment: one container built from ./Dockerfile.
+# Works on ARM64 (Ampere A1, recommended) and x86_64 (VM.Standard.E2.1.Micro). Guide: docs/ORACLE_DEPLOY.md
+#
+#   docker compose -f docker-compose.oracle.yml up -d --build
+#
+# Open http://<VM public IP>:8501
+# Data lives in ./data on the VM (SQLite database dse.db), so it survives rebuilds, `docker compose down` and reboots.
+# Put dse_data.zip (or dse_data.csv) in ./data before the first start and it is imported automatically.
+services:
+  portal:
+    build: {context: ., dockerfile: Dockerfile}
+    image: dse-portal:latest
+    container_name: dse-portal
+    environment:
+      PORT: "8501"
+      DB_PATH: /data/dse.db
+      # First start with an empty database: import this file (a .zip, .csv.gz or .csv; detected by content).
+      DSE_CSV_PATH: /data/${DSE_SEED_FILE:-dse_data.zip}
+      # Optional https:// link to the same file, used when the file above is missing.
+      DSE_CSV_URL: ${DSE_CSV_URL:-}
+      AUTO_UPDATE: ${AUTO_UPDATE:-true}
+      AUTO_UPDATE_TIME: ${AUTO_UPDATE_TIME:-15:30}
+      # 500 fits a 1 GB VM; use 1500 on an Ampere A1 VM with 6 GB or more (install-oracle.sh picks it for you).
+      TRAIN_MAX_BARS: ${TRAIN_MAX_BARS:-1500}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DEFAULT_CAPITAL: ${DEFAULT_CAPITAL:-1000000}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-300000000}
+      TZ: Asia/Dhaka
+    volumes:
+      - ./data:/data                 # SQLite database + seed file (owned by uid 1000, the container user)
+      - model_artifacts:/artifacts   # trained AI model
+    ports: ["${FRONTEND_PORT:-8501}:8501"]
+    restart: unless-stopped          # comes back after a crash and after the VM reboots
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+volumes:
+  model_artifacts:
