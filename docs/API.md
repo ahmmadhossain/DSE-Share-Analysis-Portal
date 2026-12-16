@@ -310,5 +310,37 @@ Sector performance for the newest session, plus median returns over longer perio
               "top_gainer": "IFIC", "top_loser": "MIDLANDBNK"}, "..."]}
 ```
 
+## POST /api/v1/screener
+Filters every active, tradable share. All filters are optional and combine with AND; a share with no value for a filtered field (for example no RSI yet) is left out. Unknown filter names are rejected with `422`.
+
+| Filter | Meaning |
+|---|---|
+| `sectors`, `categories` (`A`, `B`, `N`, `Z`, `SME`), `signals` (`Buy`, `Sell`, `Hold`, `Watchlist`), `symbols` | Lists to match |
+| `price_min`, `price_max`, `change_pct_min`, `change_pct_max` | Last close and last session's change |
+| `rsi_min`, `rsi_max` | RSI(14) on daily closes |
+| `min_rel_volume` | Volume spike: last session's volume / average of the previous 20 sessions |
+| `min_turnover_bdt` | Last session's close x volume |
+| `ret_7d_min` ... `ret_365d_max` | Returns over 7, 30 and 365 days (%) |
+| `within_pct_of_52w_high`, `within_pct_of_52w_low` | Distance from the 52-week extremes (%) |
+| `signal_score_min`, `traded_today` | Last stored signal score; traded in the newest session |
+
+The signal filters use the signals stored in `final_signals` by the scanner or the analysis page; the response has a note when none are stored yet.
+```json
+// request
+{"filters": {"rsi_max": 30, "categories": ["A"]}, "sort_by": "turnover_bdt", "descending": true, "limit": 200}
+// response
+{"filters": {"rsi_max": 30.0, "categories": ["A"]}, "as_of": "2025-02-26", "universe": 415, "matches": 2, "notes": [],
+ "rows": [{"symbol": "WALTONHIL", "sector": "Engineering", "category": "A", "close": 470.2, "change_pct": -0.4868,
+           "turnover_bdt": 8530838.6, "rel_volume": 1.5675, "rsi14": 28.8271, "high_52w": 765.0, "low_52w": 428.9,
+           "pct_from_52w_high": -38.5359, "ret_30d": -6.6508, "signal": null, "...": "..."}, "..."]}
+```
+`saved_name` runs a saved screen or a preset instead of `filters` (`404` if unknown). `sort_by` is any numeric column of the rows.
+
+## GET /api/v1/screens
+`{"saved": [{"name", "filters", "created_at", "updated_at"}], "presets": [{"name": "Oversold (RSI below 30)", "filters": {"rsi_max": 30}}, ...]}`.
+
+## PUT /api/v1/screens/{name}
+Body: the filters object above. Saves or overwrites the named screen in the `saved_screens` table. `DELETE /api/v1/screens/{name}` removes it (`204`, or `404` if unknown).
+
 ## Model service (internal, port 8001)
 `GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.

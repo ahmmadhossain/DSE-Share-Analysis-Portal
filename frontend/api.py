@@ -25,6 +25,8 @@ def call(method: str, path: str, timeout: int = 120, **kwargs):
         except ValueError:
             detail = r.text
         raise ApiError(f"{r.status_code}: {detail}")
+    if r.status_code == 204 or not r.content:  # e.g. DELETE
+        return {}
     return r.json()
 
 

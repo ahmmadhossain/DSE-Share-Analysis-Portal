@@ -15,6 +15,7 @@ from dse_core.db import get_connection, init_db
 
 from . import settings
 from .routers import market as market_routes
+from .routers import screener as screener_routes
 from .routers import sectors as sector_routes
 from .routers.api import router
 from .services import analysis, dse_csv, updater
@@ -158,5 +159,5 @@ def health(request: Request):
 
 
 app.include_router(router)
-for feature in (market_routes, sector_routes):
+for feature in (market_routes, sector_routes, screener_routes):
     app.include_router(feature.router)

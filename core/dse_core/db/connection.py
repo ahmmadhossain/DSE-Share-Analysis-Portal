@@ -4,7 +4,11 @@ import sqlite3
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+SCHEMA_HISTORY = [
+    (2, "v2: + price_adjustments (DSE corporate actions)"),
+    (3, "v3: + saved_screens (screener)"),
+]
 
 
 def get_connection(path: str | Path) -> sqlite3.Connection:
@@ -24,9 +28,6 @@ def init_db(conn: sqlite3.Connection) -> int:
     conn.executescript(resources.files("dse_core.db").joinpath("schema.sql").read_text(encoding="utf-8"))
     conn.execute("DROP INDEX IF EXISTS ix_ohlcv_lookup")  # v1 duplicate of the UNIQUE index (~20% of the DB size)
     conn.execute("CREATE INDEX IF NOT EXISTS ix_ohlcv_tf_date ON ohlcv (timeframe, datetime)")
-    conn.execute(
-        "INSERT OR IGNORE INTO schema_version (version, description) VALUES (?, ?)",
-        (SCHEMA_VERSION, "v2: + price_adjustments (DSE corporate actions)"),
-    )
+    conn.executemany("INSERT OR IGNORE INTO schema_version (version, description) VALUES (?, ?)", SCHEMA_HISTORY)
     conn.commit()
     return conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]

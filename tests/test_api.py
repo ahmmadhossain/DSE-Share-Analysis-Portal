@@ -119,6 +119,21 @@ class ApiTests(unittest.TestCase):
         sec = self.client.get("/api/v1/market/sectors").json()["sectors"]
         self.assertIn("Bank", {r["sector"] for r in sec})
 
+    def test_screener_and_saved_screens(self):
+        r = self.client.post("/api/v1/screener", json={"filters": {"sectors": ["Bank"]}}).json()
+        self.assertEqual([x["symbol"] for x in r["rows"]], ["BRACBANK"])
+        self.assertEqual(self.client.post("/api/v1/screener", json={"filters": {"rsi_max": 101}}).status_code, 422)
+        self.assertEqual(self.client.post("/api/v1/screener", json={"filters": {"unknown": 1}}).status_code, 422)
+        self.assertEqual(self.client.post("/api/v1/screener", json={"sort_by": "nope"}).status_code, 422)
+        self.assertEqual(self.client.put("/api/v1/screens/Banks", json={"sectors": ["Bank"]}).status_code, 200)
+        saved = self.client.get("/api/v1/screens").json()
+        self.assertEqual(saved["saved"][0], {**saved["saved"][0], "name": "Banks", "filters": {"sectors": ["Bank"]}})
+        r = self.client.post("/api/v1/screener", json={"saved_name": "Banks"}).json()
+        self.assertEqual(r["matches"], 1)
+        self.assertEqual(self.client.post("/api/v1/screener", json={"saved_name": "Nope"}).status_code, 404)
+        self.assertEqual(self.client.delete("/api/v1/screens/Banks").status_code, 204)
+        self.assertEqual(self.client.delete("/api/v1/screens/Banks").status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
