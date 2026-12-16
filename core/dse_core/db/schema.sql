@@ -321,6 +321,45 @@ CREATE TABLE IF NOT EXISTS news_jobs (
     status TEXT, message TEXT, details_json TEXT
 );
 
+-- v6: the AI fund manager (backend services/fund_manager.py). One row per run and one per recommended share. The track
+-- record (returns after 1/5/10 trading days, stop/target hits, DSEX comparison) is computed from ohlcv on request.
+CREATE TABLE IF NOT EXISTS fund_manager_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT,
+    as_of TEXT,                                  -- last stored trading day the analysis used
+    trigger TEXT NOT NULL DEFAULT 'user',        -- user | scheduled
+    model TEXT,
+    status TEXT NOT NULL,                        -- running | ok | no_candidate | failed | capped
+    risk_level TEXT,                             -- low | medium | high (the agent's view of market risk)
+    market_view TEXT,
+    summary TEXT,
+    report_json TEXT,
+    steps INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    trace_json TEXT,                             -- tool calls made (name, arguments, size of the answer), no raw data
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_fund_manager_runs_asof ON fund_manager_runs (as_of, status);
+
+CREATE TABLE IF NOT EXISTS fund_manager_picks (
+    run_id INTEGER NOT NULL REFERENCES fund_manager_runs(id) ON DELETE CASCADE,
+    rank INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    as_of TEXT NOT NULL,                         -- price date of the recommendation
+    entry_price REAL NOT NULL,                   -- close on as_of
+    stop_loss REAL,                              -- from the rule-based risk engine, never from the language model
+    target REAL,
+    allocation_pct REAL,
+    conviction INTEGER,
+    engine_action TEXT, engine_score REAL, engine_risk_score REAL,
+    rationale TEXT, invalidation TEXT, evidence_json TEXT,
+    PRIMARY KEY (run_id, symbol)
+);
+CREATE INDEX IF NOT EXISTS ix_fund_manager_picks_symbol ON fund_manager_picks (symbol, as_of);
+
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT (datetime('now')),

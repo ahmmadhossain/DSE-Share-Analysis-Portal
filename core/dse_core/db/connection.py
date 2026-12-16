@@ -4,12 +4,13 @@ import sqlite3
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SCHEMA_HISTORY = [
     (2, "v2: + price_adjustments (DSE corporate actions)"),
     (3, "v3: + saved_screens (screener)"),
     (4, "v4: + watchlist, trades (portfolio tracker)"),
     (5, "v5: + company_news, company_profile, company_financials, company_dividends (DSE company pages)"),
+    (6, "v6: + fund_manager_runs, fund_manager_picks (AI fund manager)"),
 ]
 
 
