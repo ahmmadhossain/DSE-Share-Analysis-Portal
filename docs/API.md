@@ -357,5 +357,26 @@ Statistics for the stock page: last session, 52-week high and low with their dat
 ### Adjusted and unadjusted prices
 Stored daily bars are back-adjusted for bonus, rights and split events: bars before an ex-date are multiplied by the event's ratio and volume divided by it. `adjusted=false` on `/stats/{symbol}`, `/ohlcv/{symbol}` and `/analysis/{symbol}` undoes the events recorded in `price_adjustments` (detected by the DSE updater), giving the prices actually traded. In `/analysis`, only the chart's candles, EMAs and swing points change (`chart.adjusted`, `chart.adjustments`); indicators, signals, Fibonacci levels and the risk plan always use adjusted prices. History that was already back-adjusted in `dse_data.csv` cannot be undone.
 
+## Watchlists
+- `GET /api/v1/watchlist?list_name=default`: `{"list_name", "as_of", "lists": ["default", ...], "items": [{"symbol", "note", "added_at", "close", "change_pct", "rsi14", "rel_volume", "pct_from_52w_high", "ret_30d", "signal", ...}]}`.
+- `POST /api/v1/watchlist` with `{"symbol": "GP", "list_name": "default", "note": "dividend"}`: adds the share (`201`, returns the list; `404` for an unknown code).
+- `DELETE /api/v1/watchlist/{symbol}?list_name=default`: `204`, or `404` if the share is not on the list.
+
+## Portfolio tracker
+A buy/sell journal (`trades` table) with holdings and profit/loss derived from it by the average-cost method: a buy adds price x quantity + fees to the cost; a sell realises price x quantity - fees - average cost x quantity. Trades dated before a recorded bonus or rights issue are restated into today's terms (100 shares at 100 before a 1:1 bonus count as 200 at 50), so the comparison with the latest close stays fair.
+
+- `POST /api/v1/trades` with `{"symbol": "BRACBANK", "side": "buy", "quantity": 1000, "price": 50, "fees": 0, "trade_date": "2025-01-05", "portfolio_name": "default", "note": null}`: `201` with the new `id` and the updated holdings. `422` for a future date or for selling more than is held; `404` for an unknown code.
+- `GET /api/v1/trades?portfolio_name=default`: the journal, newest first. `DELETE /api/v1/trades/{id}` removes one trade.
+- `GET /api/v1/holdings?portfolio_name=default`:
+```json
+{"portfolio_name": "default", "portfolios": ["default"],
+ "positions": [{"symbol": "BRACBANK", "sector": "Bank", "quantity": 1000.0, "avg_cost": 50.0, "cost_basis": 50000.0,
+                "last_close": 52.4, "last_date": "2025-02-26", "market_value": 52400.0, "unrealized_pl": 2400.0,
+                "unrealized_pl_pct": 4.8, "day_change": -1000.0, "realized_pl": 0.0, "opened": "2025-01-05", "weight_pct": 100.0}],
+ "closed": [],
+ "totals": {"cost_basis": 50000.0, "market_value": 52400.0, "unrealized_pl": 2400.0, "unrealized_pl_pct": 4.8,
+            "realized_pl": 0.0, "day_change": -1000.0}}
+```
+
 ## Model service (internal, port 8001)
 `GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.

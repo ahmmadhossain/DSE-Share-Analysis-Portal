@@ -62,6 +62,7 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **Sector performance** | Heatmap of every sector (tile size = turnover, colour = change %), breadth, and median returns by period |
 | **Screener** | Filter all shares by price, change, RSI, volume spike, 52-week position, sector, category and signal; save filters by name; ready-made presets |
 | **Stock page** | 52-week high/low and position in the range, 7-day to 1-year and YTD returns, 30-day liquidity; Adjusted / Unadjusted price toggle |
+| **Watchlist and portfolio tracker** | Named watchlists with the latest price, RSI and signal; a buy/sell journal with average cost and unrealised/realised profit and loss, adjusted for bonus and rights issues |
 
 ## Architecture
 
