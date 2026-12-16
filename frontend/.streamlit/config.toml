@@ -1,0 +1,11 @@
+[theme]
+base = "light"
+primaryColor = "#1F5C4A"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F5F4"
+textColor = "#1B2420"
+
+[server]
+headless = true
+# MB. The full historical dse_data.csv is ~90 MB; keep in step with the backend's MAX_UPLOAD_BYTES (300 MB).
+maxUploadSize = 300
