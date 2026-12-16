@@ -255,6 +255,72 @@ CREATE TABLE IF NOT EXISTS trades (
 );
 CREATE INDEX IF NOT EXISTS ix_trades_portfolio ON trades (portfolio_name, symbol, trade_date);
 
+-- v5: company news, disclosures and financial data from the public company pages of www.dse.com.bd.
+-- Raw facts as published (plus fields parsed from the text by simple patterns); the event study is computed from
+-- these and ohlcv on request and never stored. `symbol` has no FK: the feed also carries codes we hold no prices for.
+CREATE TABLE IF NOT EXISTS company_news (
+    id TEXT PRIMARY KEY,                         -- hash of symbol, date, title and body (the same item from two pages is one row)
+    source_id TEXT,
+    symbol TEXT NOT NULL,
+    published_date TEXT NOT NULL,
+    published_time TEXT,                         -- HH:MM when the market feed gave it
+    category TEXT,                               -- DSE's own label: Notice, Dividend, Financials, Price sensitive, ...
+    event_type TEXT NOT NULL,                    -- normalised: earnings, dividend, corporate_action, agm, board_meeting, rating, ...
+    title TEXT NOT NULL,
+    body TEXT,
+    record_date TEXT,                            -- parsed from the text
+    cash_dividend_pct REAL,
+    stock_dividend_pct REAL,
+    eps REAL,                                    -- EPS of the period reported, and of the comparable period
+    eps_prev REAL,
+    nav REAL,
+    sentiment REAL,                              -- keyword-based score in [-1, 1] (see services/dse_company.py)
+    sentiment_label TEXT,
+    source TEXT NOT NULL DEFAULT 'dse',
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_company_news_symbol ON company_news (symbol, published_date);
+CREATE INDEX IF NOT EXISTS ix_company_news_date ON company_news (published_date);
+
+CREATE TABLE IF NOT EXISTS company_profile (
+    symbol TEXT PRIMARY KEY,
+    name TEXT, sector TEXT, category TEXT, board TEXT, year_end TEXT,
+    face_value REAL, paid_up_capital REAL, market_cap REAL, price REAL,
+    eps REAL, nav REAL, pe REAL, dividend_yield REAL, free_float REAL,
+    week_high52 REAL, week_low52 REAL, agm_date TEXT, listing_year INTEGER,
+    as_of TEXT,                                  -- DSE's own as-of date for the figures
+    share_pattern_json TEXT, interim_json TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS company_financials (     -- audited figures per financial year
+    symbol TEXT NOT NULL, year INTEGER NOT NULL,
+    eps REAL, eps_restated REAL, nav REAL, profit_mn REAL, pe REAL, dividend_text TEXT, dividend_yield REAL,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (symbol, year)
+);
+
+CREATE TABLE IF NOT EXISTS company_dividends (
+    symbol TEXT NOT NULL, year INTEGER NOT NULL,
+    cash_pct REAL, stock_pct REAL, yield_pct REAL, rights TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (symbol, year)
+);
+
+-- One row per share: when its company page was last tried and last read successfully (drives incremental refreshes).
+CREATE TABLE IF NOT EXISTS company_fetch_log (
+    symbol TEXT PRIMARY KEY,
+    last_attempt TEXT, last_success TEXT,
+    status TEXT, message TEXT, announcements INTEGER
+);
+
+-- Last run of each news job (poll, full refresh), kept across restarts for the status panel.
+CREATE TABLE IF NOT EXISTS news_jobs (
+    job TEXT PRIMARY KEY,
+    started_at TEXT, finished_at TEXT,
+    status TEXT, message TEXT, details_json TEXT
+);
+
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT (datetime('now')),

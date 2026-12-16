@@ -26,6 +26,14 @@ AUTO_UPDATE = os.getenv("AUTO_UPDATE", "true").lower() == "true"
 AUTO_UPDATE_TIME = os.getenv("AUTO_UPDATE_TIME", "15:30")  # Asia/Dhaka, after the 14:30 close
 WARM_SIGNAL_CACHE = os.getenv("WARM_SIGNAL_CACHE", "true").lower() == "true"
 
+# Company news, disclosures and financials from the public DSE company pages (services/company_data.py).
+# Follows AUTO_UPDATE unless set on its own; the poll reads one page, the daily refresh one page per share.
+NEWS_AUTO_UPDATE = os.getenv("NEWS_AUTO_UPDATE", os.getenv("AUTO_UPDATE", "true")).lower() == "true"
+NEWS_POLL_MINUTES = int(os.getenv("NEWS_POLL_MINUTES", "30"))  # market news feed, Sun-Thu 09:00-18:00 (3-hourly otherwise)
+NEWS_REFRESH_TIME = os.getenv("NEWS_REFRESH_TIME", "16:30")  # Asia/Dhaka: re-read the company pages not read for 20 hours
+NEWS_SYMBOLS = [s.strip().upper() for s in os.getenv("NEWS_SYMBOLS", "").split(",") if s.strip()]  # empty: every active share
+NEWS_REQUEST_GAP_S = float(os.getenv("NEWS_REQUEST_GAP_S", "1.5"))  # seconds between two requests to www.dse.com.bd
+
 # Optional second source (unverified format; see services/stockchartbd.py)
 STOCKCHARTBD_URL = os.getenv("STOCKCHARTBD_URL", "https://stockchartbd.com/api/v1.php")
 STOCKCHARTBD_HOURLY_BUDGET = int(os.getenv("STOCKCHARTBD_HOURLY_BUDGET", "100"))
