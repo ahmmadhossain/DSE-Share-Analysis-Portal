@@ -24,6 +24,16 @@ services:
       ALLOW_PRIVATE_IMPORT_URLS: ${ALLOW_PRIVATE_IMPORT_URLS:-false}
       # Optional: require this key in the X-API-Key header (see SECURITY.md). Empty: open API.
       API_KEY: ${API_KEY:-}
+      # Optional AI fund manager (see SECURITY.md): the model provider's key lives only in the git-ignored .env.
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-claude-opus-5}
+      LLM_RESEARCH_MODEL: ${LLM_RESEARCH_MODEL:-claude-haiku-5.5}
+      LLM_FALLBACK_MODELS: ${LLM_FALLBACK_MODELS:-}
+      FUND_MANAGER_MAX_STEPS: ${FUND_MANAGER_MAX_STEPS:-10}
+      FUND_MANAGER_MAX_COST_USD: ${FUND_MANAGER_MAX_COST_USD:-0.60}
+      FUND_MANAGER_RUNS_PER_HOUR: ${FUND_MANAGER_RUNS_PER_HOUR:-4}
+      FUND_MANAGER_AUTO_RUN: ${FUND_MANAGER_AUTO_RUN:-false}
       TZ: Asia/Dhaka
     volumes:
       - db_data:/data

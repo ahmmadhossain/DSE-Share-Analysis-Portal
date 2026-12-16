@@ -44,3 +44,26 @@ NEWS_REQUEST_GAP_S = float(os.getenv("NEWS_REQUEST_GAP_S", "1.5"))  # seconds be
 # Optional second source (unverified format; see services/stockchartbd.py)
 STOCKCHARTBD_URL = os.getenv("STOCKCHARTBD_URL", "https://stockchartbd.com/api/v1.php")
 STOCKCHARTBD_HOURLY_BUDGET = int(os.getenv("STOCKCHARTBD_HOURLY_BUDGET", "100"))
+
+# AI fund manager (optional; services/fund_manager.py). A language model reads the rule-based signals, risk plans, sector
+# and company data through read-only tools and writes a ranked report. Empty LLM_API_KEY: the feature is off and the rest
+# of the portal works as before. The key is a secret: keep it in the git-ignored .env only (see SECURITY.md).
+LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip()  # OpenAI-compatible endpoint, e.g. https://<provider>/v1
+LLM_MODEL = os.getenv("LLM_MODEL", "claude-opus-5").strip()  # writes the final report; any id the provider lists at /v1/models
+# Cheaper model for the research steps (tool calls); empty: LLM_MODEL does everything. If the key may not use it, the
+# research falls back to LLM_MODEL automatically. Default chosen by the benchmark in docs/AI_FUND_MANAGER.md.
+LLM_RESEARCH_MODEL = os.getenv("LLM_RESEARCH_MODEL", "claude-haiku-5.5").strip()
+# Comma-separated models tried in order when the chosen one is not allowed for the key or keeps failing
+LLM_FALLBACK_MODELS = [m.strip() for m in os.getenv("LLM_FALLBACK_MODELS", "").split(",") if m.strip()]
+LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "120"))  # one model call
+FUND_MANAGER_MAX_STEPS = int(os.getenv("FUND_MANAGER_MAX_STEPS", "10"))  # model calls per run, the final report included
+FUND_MANAGER_MAX_COST_USD = float(os.getenv("FUND_MANAGER_MAX_COST_USD", "0.60"))  # hard spending cap per run
+FUND_MANAGER_MAX_TOKENS = int(os.getenv("FUND_MANAGER_MAX_TOKENS", "200000"))  # prompt + completion tokens per run
+FUND_MANAGER_DEADLINE_S = float(os.getenv("FUND_MANAGER_DEADLINE_S", "600"))  # wall-clock limit per run
+FUND_MANAGER_RUNS_PER_HOUR = int(os.getenv("FUND_MANAGER_RUNS_PER_HOUR", "4"))  # rate limit of POST /fund-manager/run
+# Used to estimate the cost when the provider does not report it (USD per million tokens; defaults: list price of a large model)
+LLM_PRICE_INPUT_PER_M = float(os.getenv("LLM_PRICE_INPUT_PER_M", "5"))
+LLM_PRICE_OUTPUT_PER_M = float(os.getenv("LLM_PRICE_OUTPUT_PER_M", "25"))
+# true: run the fund manager once a day after the scheduled DSE update (costs one run a day)
+FUND_MANAGER_AUTO_RUN = os.getenv("FUND_MANAGER_AUTO_RUN", "false").lower() == "true"
