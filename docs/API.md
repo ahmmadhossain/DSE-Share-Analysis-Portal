@@ -299,5 +299,16 @@ Lists: `gainers`, `losers` (by change %), `most_traded` (by turnover = close x v
 ```
 Results are cached until the newest session, an adjustment or a stored signal changes, so repeat calls are instant (the first takes about 1.5 s on the full DSE history).
 
+## GET /api/v1/market/sectors
+Sector performance for the newest session, plus median returns over longer periods. The sector change is the average of its shares' daily change (also given as median and turnover-weighted); the portal has no free-float market capitalisation, so these are not DSE's official sector indices. Sorted by turnover. `404` if no data is loaded.
+```json
+{"as_of": "2025-02-26",
+ "sectors": [{"sector": "Bank", "symbols": 36, "traded": 36, "advancers": 3, "decliners": 25,
+              "avg_change_pct": -1.3141, "median_change_pct": -1.0302, "turnover_weighted_change_pct": -1.2761,
+              "turnover_bdt": 705323248.0, "turnover_share_pct": 15.4514,
+              "median_ret_7d": 1.0773, "median_ret_30d": 3.4191, "median_ret_90d": 0.2924, "median_ret_365d": -15.1236,
+              "top_gainer": "IFIC", "top_loser": "MIDLANDBNK"}, "..."]}
+```
+
 ## Model service (internal, port 8001)
 `GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.

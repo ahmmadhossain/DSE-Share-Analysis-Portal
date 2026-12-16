@@ -115,6 +115,10 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(set(o["returns"]), {"7d", "30d", "90d", "365d"})
         self.assertEqual(self.client.get("/api/v1/market/overview", params={"top": 0}).status_code, 422)
 
+    def test_sector_performance(self):
+        sec = self.client.get("/api/v1/market/sectors").json()["sectors"]
+        self.assertIn("Bank", {r["sector"] for r in sec})
+
 
 if __name__ == "__main__":
     unittest.main()
