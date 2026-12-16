@@ -310,6 +310,30 @@ Sector performance for the newest session, plus median returns over longer perio
               "top_gainer": "IFIC", "top_loser": "MIDLANDBNK"}, "..."]}
 ```
 
+## GET /api/v1/market/price-board
+The price board: one row per active, tradable share for the newest stored session. `404` if no data is loaded.
+
+| Parameter | Meaning |
+|---|---|
+| `search` | Part of a code, company name or sector (case-insensitive) |
+| `sector`, `category` (`A`, `B`, `N`, `Z`, `SME`) | Repeat to pick several, e.g. `?sector=Bank&sector=Cement` |
+| `status` | `all` (default), `gainers`, `losers`, `unchanged` (within ±0.005 %) or `not_traded` (no trade in the newest session) |
+| `sort` | `symbol` (default), `close`, `change`, `change_pct`, `open`, `high`, `low`, `volume`, `value_mn`, `trades`, `sector` |
+| `order` | `asc` (default) or `desc`; rows with no value for the sort field always come last |
+
+`close` is the last traded price. `value_mn` is DSE's traded value in BDT million where the day-end data carries it, otherwise close x volume; `trades` is empty for bulk-imported history. A `not_traded` share keeps its last `close` and `last_date`, while its session fields are `null`. `breadth` counts the rows left after `search`, `sector` and `category` but before `status`; `totals` add up the rows returned. Invalid values are rejected with `422`.
+`GET /api/v1/market/price-board?sort=value_mn&order=desc`:
+```json
+{"as_of": "2026-12-15", "count": 385,
+ "breadth": {"all": 385, "gainers": 167, "losers": 153, "unchanged": 59, "not_traded": 6},
+ "totals": {"volume": 364658000.0, "value_mn": 12979.64, "trades": 308161},
+ "sectors": ["Bank", "Cement", "..."], "categories": ["A", "B", "Z"],
+ "rows": [{"symbol": "MALEKSPIN", "name": null, "sector": "Textile", "category": "A", "last_date": "2026-12-15", "status": "gainers",
+           "close": 82.1, "prev_close": 78.4, "change": 3.7, "change_pct": 4.7194, "open": 78.5, "high": 85.6, "low": 78.0,
+           "volume": 6095231.0, "value_mn": 503.824, "trades": 4449}, "..."]}
+```
+Like the Market Overview, it rests on the cached market snapshot: the first call after new data takes a few seconds, later calls are instant.
+
 ## POST /api/v1/screener
 Filters every active, tradable share. All filters are optional and combine with AND; a share with no value for a filtered field (for example no RSI yet) is left out. Unknown filter names are rejected with `422`.
 

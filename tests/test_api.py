@@ -119,6 +119,17 @@ class ApiTests(unittest.TestCase):
         sec = self.client.get("/api/v1/market/sectors").json()["sectors"]
         self.assertIn("Bank", {r["sector"] for r in sec})
 
+    def test_price_board(self):
+        b = self.client.get("/api/v1/market/price-board").json()
+        self.assertEqual(b["breadth"]["all"], b["count"])
+        self.assertEqual(len(b["rows"]), b["count"])
+        gp = self.client.get("/api/v1/market/price-board", params={"search": "GP", "sort": "change_pct", "order": "desc"}).json()
+        self.assertIn("GP", {r["symbol"] for r in gp["rows"]})
+        banks = self.client.get("/api/v1/market/price-board", params={"sector": "Bank", "status": "gainers"}).json()
+        self.assertTrue(all(r["sector"] == "Bank" and r["status"] == "gainers" for r in banks["rows"]))
+        self.assertEqual(self.client.get("/api/v1/market/price-board", params={"status": "up"}).status_code, 422)
+        self.assertEqual(self.client.get("/api/v1/market/price-board", params={"category": "X"}).status_code, 422)
+
     def test_screener_and_saved_screens(self):
         r = self.client.post("/api/v1/screener", json={"filters": {"sectors": ["Bank"]}}).json()
         self.assertEqual([x["symbol"] for x in r["rows"]], ["BRACBANK"])
