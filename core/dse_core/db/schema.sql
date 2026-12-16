@@ -222,6 +222,14 @@ CREATE TABLE IF NOT EXISTS price_adjustments (
     PRIMARY KEY (symbol, ex_date)
 );
 
+-- v3: saved screener filters (the user's own choices, not market data, so never rebuilt from ohlcv).
+CREATE TABLE IF NOT EXISTS saved_screens (
+    name TEXT PRIMARY KEY,
+    filters_json TEXT NOT NULL,                  -- screener filters as JSON (see backend services/screener.py)
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT (datetime('now')),
