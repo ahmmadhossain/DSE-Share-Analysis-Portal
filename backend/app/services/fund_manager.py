@@ -8,7 +8,11 @@ the model), allocations are capped by the portfolio limits, and "no good candida
 
 The language model explains and ranks; it never changes a signal, the AI model or any stored data, and it has no
 trading or write tools. Limits per run: model calls (FUND_MANAGER_MAX_STEPS), cost (FUND_MANAGER_MAX_COST_USD), tokens
-(FUND_MANAGER_MAX_TOKENS) and wall-clock time (FUND_MANAGER_DEADLINE_S). Runs are cached per trading day and model.
+(FUND_MANAGER_MAX_TOKENS) and wall-clock time (FUND_MANAGER_DEADLINE_S).
+
+Paid calls are made at most once per data day: a report is saved with the data it was made from (last price date and
+Top 10 list date) and shown again, without any model call, until newer prices arrive. The scheduled run makes one
+attempt per data day; a manual run needs an explicit cost confirmation and is refused while the data is unchanged.
 This is decision support, not investment advice.
 """
 
@@ -125,6 +129,51 @@ def submit_report_spec(max_position_pct: float) -> dict:
     }
 
 
+# ----------------------------------------------------------------------------------------------- the data state
+def _top10_as_of(conn: sqlite3.Connection) -> str | None:
+    try:
+        from .ranking import store as rank_store
+
+        return rank_store.latest_as_of(conn)
+    except sqlite3.Error:  # no Top 10 table yet
+        return None
+
+
+def data_state(conn: sqlite3.Connection) -> dict:
+    """What a report would be made from now: the last stored price date and the date of the latest Top 10 list."""
+    price, top10 = repo.last_daily_date(conn), _top10_as_of(conn)
+    return {"price_date": price, "top10_as_of": top10, "data_key": f"{price}|{top10 or '-'}" if price else None}
+
+
+def freshness(conn: sqlite3.Connection, client=None) -> dict:
+    """The saved report to show, whether newer data has arrived since, and whether a paid refresh is allowed now."""
+    data = data_state(conn)
+    saved = store.latest_report(conn)
+    current = bool(saved and data["price_date"] and saved["as_of"] == data["price_date"])
+    if client is None:
+        allowed, reason = False, "the AI fund manager is not configured"
+    elif not data["price_date"]:
+        allowed, reason = False, "no market data stored yet"
+    elif current:
+        allowed, reason = (
+            False,
+            f"no new market data since the saved report (prices of {data['price_date']}); it is shown again without a model call",
+        )
+    elif is_running():
+        allowed, reason = False, "a run is already in progress"
+    else:
+        allowed, reason = True, f"new market data ({data['price_date']}) since the last saved report"
+    return {
+        "data": data,
+        "saved_report": saved,
+        "is_current": current,
+        "new_data_since_report": bool(saved and data["price_date"] and saved["as_of"] != data["price_date"]),
+        "refresh_allowed": allowed,
+        "refresh_reason": reason,
+        "estimated_cost_usd": store.typical_cost(conn),
+    }
+
+
 # ------------------------------------------------------------------------------------------------- the briefing
 def briefing(ctx: ToolContext) -> dict:
     """The market scan the agent starts from: computed here, without the model, so no model call is spent on it."""
@@ -152,6 +201,12 @@ def briefing(ctx: ToolContext) -> dict:
     best = lambda a, n: [compact_signal(s) for s in sorted((s for s in sigs if s["action"] == a), key=lambda s: -s["score"])[:n]]  # noqa: E731
     out["signals"] = {"counts": counts, "top_buy": best("Buy", 15), "top_watchlist": best("Watchlist", 5)}
     out["portfolio"] = get_portfolio_exposure(ctx, {})
+    try:  # the statistical Top 10 ranking (a separate model), when one is stored
+        from .ranking.service import top10_for_agent
+
+        out["top10_ranking"] = top10_for_agent(ctx.conn)
+    except Exception as exc:  # noqa: BLE001 - optional input; the agent works without it
+        out["top10_ranking"] = {"available": False, "message": type(exc).__name__}
     tr = store.track_record(ctx.conn, limit_runs=200)
     out["your_track_record"] = {"picks_evaluated": tr["picks_evaluated"], "benchmark": tr["benchmark"], "horizons": tr["horizons"]}
     out["limits"] = {"max_picks": MAX_PICKS, "max_position_pct": ctx.cfg["portfolio"]["max_position_pct"]}
@@ -376,7 +431,8 @@ def execute(
     try:
         cfg = get_config()
         if run_id is None:
-            run_id = store.create_run(conn, trigger, client.model, repo.last_daily_date(conn))
+            d = data_state(conn)
+            run_id = store.create_run(conn, trigger, client.model, d["price_date"], d["data_key"], d["top10_as_of"])
         ctx = ToolContext(conn, predictor, capital, cfg)
         try:
             out = run_agent(ctx, client, limits)
@@ -405,17 +461,39 @@ def start(
     limits: Limits,
     per_hour: int,
     trigger: str = "user",
-    force: bool = False,
+    confirm_cost: bool = False,
     background: bool = True,
 ) -> dict:
-    """Start a run unless today's is cached, one is running or the hourly limit is reached."""
+    """Start a paid run only when there is market data no saved report covers yet.
+
+    - a report for the latest price date exists: "cached", no model call (whatever `confirm_cost` says);
+    - scheduled: one attempt per data day, even if it failed ("skipped" afterwards; a person can retry);
+    - by a person: needs confirm_cost=True ("confirm_required" otherwise, with the likely cost);
+    - then one run at a time and at most `per_hour` runs an hour."""
     if client is None:
         return {"status": "not_configured", "message": "set LLM_API_KEY, LLM_BASE_URL and LLM_MODEL in .env to enable the AI fund manager"}
-    as_of = repo.last_daily_date(conn)
-    if not force:
-        hit = store.cached_run(conn, as_of, client.model)
-        if hit:
-            return {"status": "cached", "run_id": hit["id"], "message": f"already analysed {as_of}; pass force=true to run again"}
+    d = data_state(conn)
+    as_of = d["price_date"]
+    if not as_of:
+        return {"status": "no_data", "message": "no market data stored yet"}
+    hit = store.cached_run(conn, as_of)
+    if hit:
+        return {
+            "status": "cached",
+            "run_id": hit["id"],
+            "message": f"no new market data since the saved report (prices of {as_of}); showing it again, no model call made",
+        }
+    if trigger == "scheduled" and store.attempts(conn, as_of, "scheduled"):
+        return {"status": "skipped", "message": f"the scheduled run for {as_of} was already attempted; refresh by hand to retry"}
+    if trigger != "scheduled" and not confirm_cost:
+        cost = store.typical_cost(conn)
+        return {
+            "status": "confirm_required",
+            "estimated_cost_usd": cost,
+            "message": f"new market data ({as_of}): a fresh report makes paid model calls"
+            + (f" (about ${cost:.2f})" if cost else "")
+            + "; send confirm_cost=true to go ahead",
+        }
     if not _lock.acquire(blocking=False):
         return {"status": "busy", "run_id": store.running_run(conn), "message": "a run is already in progress"}
     try:
@@ -423,7 +501,7 @@ def start(
             _lock.release()
             return {"status": "rate_limited", "message": f"at most {per_hour} runs per hour; try again later"}
         _recent.append(time.time())
-        run_id = store.create_run(conn, trigger, client.model, as_of)
+        run_id = store.create_run(conn, trigger, client.model, as_of, d["data_key"], d["top10_as_of"])
     except Exception:
         _lock.release()
         raise

@@ -340,7 +340,11 @@ CREATE TABLE IF NOT EXISTS fund_manager_runs (
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     cost_usd REAL NOT NULL DEFAULT 0,
     trace_json TEXT,                             -- tool calls made (name, arguments, size of the answer), no raw data
-    error TEXT
+    error TEXT,
+    -- v8: what data the report was made from, so it is reused until new data arrives (one paid run per data day)
+    data_key TEXT,                               -- '<last price date>|<Top 10 list date or ->'
+    top10_as_of TEXT,                            -- date of the Top 10 list in the briefing (NULL: none stored)
+    models_used TEXT                             -- comma-separated models that actually answered
 );
 CREATE INDEX IF NOT EXISTS ix_fund_manager_runs_asof ON fund_manager_runs (as_of, status);
 
