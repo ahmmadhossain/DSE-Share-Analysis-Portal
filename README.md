@@ -60,6 +60,7 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **UI** | Interactive charts with indicator panels and overlays, market scanner, portfolio planner, data and model pages |
 | **Market overview** | Top gainers and losers, most traded, volume spikes, advance/decline breadth, new 52-week highs/lows and 7/30/90/365-day returns for the latest session |
 | **Sector performance** | Heatmap of every sector (tile size = turnover, colour = change %), breadth, and median returns by period |
+| **Screener** | Filter all shares by price, change, RSI, volume spike, 52-week position, sector, category and signal; save filters by name; ready-made presets |
 
 ## Architecture
 
