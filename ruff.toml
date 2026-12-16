@@ -1,0 +1,13 @@
+line-length = 140
+target-version = "py312"
+
+[lint]
+# E9/F: syntax errors and pyflakes; I: import order; UP: modern Python syntax.
+select = ["E9", "F", "I", "UP"]
+ignore = ["UP038"]   # isinstance(x, (A, B)) is clearer and faster than A | B
+
+[lint.isort]
+known-first-party = ["dse_core", "app", "model_app"]
+
+[format]
+quote-style = "double"
