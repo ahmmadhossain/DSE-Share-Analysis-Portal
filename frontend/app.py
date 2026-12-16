@@ -1,6 +1,6 @@
 import pandas as pd
 import streamlit as st
-from api import call, tickers_with_banner
+from api import call, guard, tickers_with_banner
 from charts import price_chart
 
 st.set_page_config(page_title="DSE Signal Portal", page_icon="📈", layout="wide")
@@ -79,6 +79,9 @@ r = stats["returns_pct"]
 s4.metric("7 / 30 days", " / ".join(f"{r[k]:+.1f}%" if r[k] is not None else "–" for k in ("7d", "30d")))
 s5.metric("1 year / YTD", " / ".join(f"{r[k]:+.1f}%" if r[k] is not None else "–" for k in ("365d", "ytd")))
 s6.metric("Avg turnover, 30 days (BDT mn)", f"{(stats['avg_turnover_30d_bdt'] or 0) / 1e6:,.1f}")
+if st.button(f"☆ Add {symbol} to my watchlist", help="See it on the Watchlist & Portfolio page"):
+    if guard(call, "POST", "/api/v1/watchlist", json={"symbol": symbol}):
+        st.toast(f"{symbol} added to your watchlist.")
 if stats["position_in_52w_range_pct"] is not None:
     st.progress(int(stats["position_in_52w_range_pct"]), text=f"Position in the 52-week range: {stats['position_in_52w_range_pct']:.0f}%")
 if not adjusted:

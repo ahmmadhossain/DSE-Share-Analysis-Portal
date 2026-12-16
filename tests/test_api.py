@@ -159,6 +159,35 @@ class ApiTests(unittest.TestCase):
             with sqlite3.connect(os.environ["DB_PATH"]) as c:
                 c.execute("DELETE FROM price_adjustments WHERE symbol='SQURPHARMA'")
 
+    def test_watchlist_and_portfolio_tracker(self):
+        w = self.client.post("/api/v1/watchlist", json={"symbol": "GP", "note": "dividend"})
+        self.assertEqual(w.status_code, 201)
+        self.assertEqual(w.json()["items"][0]["symbol"], "GP")
+        self.assertEqual(self.client.post("/api/v1/watchlist", json={"symbol": "NOPE"}).status_code, 404)
+        self.assertEqual(self.client.delete("/api/v1/watchlist/GP").status_code, 204)
+        self.assertEqual(self.client.get("/api/v1/watchlist").json()["items"], [])
+
+        body = {
+            "symbol": "BRACBANK",
+            "side": "buy",
+            "quantity": 1000,
+            "price": 50,
+            "trade_date": "2025-01-05",
+            "portfolio_name": "api test",
+        }
+        r = self.client.post("/api/v1/trades", json=body)
+        self.assertEqual(r.status_code, 201, r.text)
+        pos = r.json()["positions"][0]
+        self.assertEqual((pos["quantity"], pos["avg_cost"], pos["last_close"]), (1000, 50, 52.4))
+        self.assertAlmostEqual(pos["unrealized_pl"], 2400)
+        oversell = {**body, "side": "sell", "quantity": 5000}
+        self.assertEqual(self.client.post("/api/v1/trades", json=oversell).status_code, 422)
+        self.assertEqual(self.client.post("/api/v1/trades", json={**body, "trade_date": "2999-01-01"}).status_code, 422)
+        self.assertEqual(self.client.post("/api/v1/trades", json={**body, "quantity": -1}).status_code, 422)
+        trades = self.client.get("/api/v1/trades", params={"portfolio_name": "api test"}).json()["trades"]
+        self.assertEqual(self.client.delete(f"/api/v1/trades/{trades[0]['id']}").status_code, 204)
+        self.assertEqual(self.client.get("/api/v1/holdings", params={"portfolio_name": "api test"}).json()["positions"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -230,6 +230,31 @@ CREATE TABLE IF NOT EXISTS saved_screens (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- v4: watchlists and the trade journal behind the portfolio tracker (user data, never rebuilt from ohlcv).
+CREATE TABLE IF NOT EXISTS watchlist (
+    list_name TEXT NOT NULL DEFAULT 'default',
+    symbol TEXT NOT NULL REFERENCES tickers(symbol) ON UPDATE CASCADE,
+    note TEXT,
+    added_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (list_name, symbol)
+);
+
+-- Holdings and profit/loss are derived from this journal (average-cost method), with quantities and prices restated
+-- through price_adjustments so a bonus or rights issue does not distort P/L.
+CREATE TABLE IF NOT EXISTS trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    portfolio_name TEXT NOT NULL DEFAULT 'default',
+    symbol TEXT NOT NULL REFERENCES tickers(symbol) ON UPDATE CASCADE,
+    side TEXT NOT NULL CHECK (side IN ('buy','sell')),
+    quantity REAL NOT NULL CHECK (quantity > 0),
+    price REAL NOT NULL CHECK (price > 0),
+    fees REAL NOT NULL DEFAULT 0 CHECK (fees >= 0),
+    trade_date TEXT NOT NULL,
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_trades_portfolio ON trades (portfolio_name, symbol, trade_date);
+
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT (datetime('now')),
