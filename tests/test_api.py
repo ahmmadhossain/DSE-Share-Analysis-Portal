@@ -134,6 +134,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/v1/screens/Banks").status_code, 204)
         self.assertEqual(self.client.delete("/api/v1/screens/Banks").status_code, 404)
 
+    def test_stock_stats(self):
+        st = self.client.get("/api/v1/stats/GP").json()
+        self.assertLessEqual(st["low_52w"], st["close"])
+        self.assertLessEqual(st["close"], st["high_52w"])
+        self.assertIs(self.client.get("/api/v1/stats/GP", params={"adjusted": False}).json()["adjusted"], False)
+        self.assertEqual(self.client.get("/api/v1/stats/NOPE").status_code, 404)
+
+    def test_unadjusted_chart_and_ohlcv(self):
+        a = self.client.get("/api/v1/analysis/SQURPHARMA", params={"limit": 50}).json()["chart"]
+        self.assertTrue(a["adjusted"])
+        with sqlite3.connect(os.environ["DB_PATH"]) as c:
+            c.execute("INSERT OR REPLACE INTO price_adjustments (symbol, ex_date, ratio) VALUES ('SQURPHARMA', '2025-02-20', 0.5)")
+        try:
+            u = self.client.get("/api/v1/analysis/SQURPHARMA", params={"limit": 50, "adjusted": False}).json()["chart"]
+            self.assertFalse(u["adjusted"])
+            i = u["candles"]["datetime"].index("2025-02-19")
+            self.assertAlmostEqual(u["candles"]["close"][i], a["candles"]["close"][i] * 2, places=2)
+            self.assertEqual(u["candles"]["close"][-1], a["candles"]["close"][-1])
+            bars = self.client.get("/api/v1/ohlcv/SQURPHARMA", params={"limit": 10, "adjusted": False}).json()["bars"]
+            self.assertEqual(bars[0]["datetime"], a["candles"]["datetime"][-10])
+            self.assertAlmostEqual(bars[0]["close"], a["candles"]["close"][-10] * 2, places=2)
+        finally:
+            with sqlite3.connect(os.environ["DB_PATH"]) as c:
+                c.execute("DELETE FROM price_adjustments WHERE symbol='SQURPHARMA'")
+
 
 if __name__ == "__main__":
     unittest.main()
