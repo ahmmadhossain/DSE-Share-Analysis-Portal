@@ -1,10 +1,27 @@
-"""Indicator Engine: RSI (Wilder), MACD, Money Flow Index, volume analytics, ATR, EMAs.
+"""Indicator Engine: RSI (Wilder), MACD, Money Flow Index, volume analytics, ATR, EMAs, SMAs and Bollinger Bands.
 All calculations are causal: the value at bar t uses only bars <= t."""
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+
+
+def ema(close: pd.Series, period: int) -> pd.Series:
+    """Exponential moving average; empty until `period` bars exist."""
+    return close.ewm(span=period, adjust=False, min_periods=period).mean()
+
+
+def sma(close: pd.Series, period: int) -> pd.Series:
+    """Simple moving average of the last `period` closes."""
+    return close.rolling(period).mean()
+
+
+def bollinger(close: pd.Series, period: int = 20, num_std: float = 2.0) -> pd.DataFrame:
+    """Bollinger Bands: SMA(period) +/- num_std population standard deviations of the same window."""
+    mid = sma(close, period)
+    sd = close.rolling(period).std(ddof=0)
+    return pd.DataFrame({"bb_middle": mid, "bb_upper": mid + num_std * sd, "bb_lower": mid - num_std * sd})
 
 
 def rsi(close: pd.Series, period: int = 14) -> pd.Series:
@@ -85,6 +102,6 @@ def compute_indicators(df: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 
     out["atr"] = atr(h, l, c, cfg["atr_period"])
     out["atr_pct"] = out["atr"] / c * 100
-    out["ema20"] = c.ewm(span=20, adjust=False, min_periods=20).mean()
-    out["ema50"] = c.ewm(span=50, adjust=False, min_periods=50).mean()
+    out["ema20"] = ema(c, 20)
+    out["ema50"] = ema(c, 50)
     return out
