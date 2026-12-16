@@ -1,0 +1,23 @@
+# Secrets / local config
+.env
+
+# Python caches and virtualenvs
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime data (only the top-level data folder; core/dse_core/data/ is source)
+/data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.joblib
+logs/
+
+# Large historical dataset (kept outside the repo)
+dse_data.csv
+dse_data.zip
+*.csv.gz
