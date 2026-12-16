@@ -283,5 +283,21 @@ Retrains on the data currently in the database (takes seconds to a few minutes).
 ## GET /api/v1/audit?limit=50
 Recent system events (`validation_reject`, `portfolio_saved`, `model_train_requested`, ...).
 
+## GET /api/v1/market/overview?top=10
+Market Overview for the newest stored session, built from the stored daily prices of active, tradable shares (indices and bonds excluded). `top` (1-50) sets the rows per list. `404` if no data is loaded.
+
+Lists: `gainers`, `losers` (by change %), `most_traded` (by turnover = close x volume), `most_volume`, `volume_spikes` (volume at least 2x the average of the previous 20 sessions), `at_52w_high` / `at_52w_low` (the session's high or low set the 52-week extreme), and `returns` (best and worst shares over 7, 30, 90 and 365 calendar days, with the median).
+```json
+{"as_of": "2025-02-26", "previous_date": "2025-02-25", "universe": 415, "traded": 411,
+ "breadth": {"advancers": 129, "decliners": 218, "unchanged": 64},
+ "turnover_bdt": 4564793111.2, "volume": 212732746.0, "at_52w_high_count": 1, "at_52w_low_count": 2,
+ "gainers": [{"symbol": "BPML", "name": null, "sector": "Paper & Printing", "category": "Z", "close": 37.8, "change": 3.4,
+              "change_pct": 9.8837, "volume": 403504.0, "turnover_bdt": 15252451.2}, "..."],
+ "losers": ["..."], "most_traded": ["..."], "most_volume": ["..."], "volume_spikes": ["..."], "at_52w_high": ["..."], "at_52w_low": ["..."],
+ "returns": {"30d": {"best": [{"symbol": "SALAMCRST", "sector": "Engineering", "close": 21.5, "ret_30d": 117.1717}, "..."],
+                     "worst": ["..."], "median_pct": 2.8689}, "7d": "...", "90d": "...", "365d": "..."}}
+```
+Results are cached until the newest session, an adjustment or a stored signal changes, so repeat calls are instant (the first takes about 1.5 s on the full DSE history).
+
 ## Model service (internal, port 8001)
 `GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.
