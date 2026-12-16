@@ -1,0 +1,67 @@
+name: Deploy
+
+# Continuous deployment to the Oracle Cloud VM after CI succeeds on main.
+# Needs these repository secrets (Settings -> Secrets and variables -> Actions); without them the job is skipped:
+#   DEPLOY_HOST     VM public IP, e.g. 129.221.203.183
+#   DEPLOY_USER     ubuntu
+#   DEPLOY_SSH_KEY  private SSH key that can log in to the VM
+#   DEPLOY_PATH     folder of the clone on the VM, e.g. /home/ubuntu/DSE-Share-Analysis-Portal
+# Optional repository variable LIVE_URL (default http://DEPLOY_HOST:8501) is checked after the deploy.
+# Setup: docs/ORACLE_DEPLOY.md, "Continuous deployment".
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check deploy secrets
+        id: cfg
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "DEPLOY_HOST is not set: skipping deployment."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pull and rebuild on the server
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          command_timeout: 25m
+          script: |
+            set -e
+            cd "${{ secrets.DEPLOY_PATH }}"
+            git fetch origin main
+            git reset --hard origin/main
+            docker compose -f docker-compose.oracle.yml up -d --build
+            docker image prune -f
+
+      - name: Verify the live app
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          LIVE_URL: ${{ vars.LIVE_URL }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          url="${LIVE_URL:-http://$DEPLOY_HOST:8501}"
+          for i in $(seq 1 36); do
+            curl -fsS "$url/_stcore/health" && exit 0
+            sleep 5
+          done
+          echo "live URL $url did not come up"; exit 1
