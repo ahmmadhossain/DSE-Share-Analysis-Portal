@@ -1,0 +1,34 @@
+# VCS and CI metadata
+.git
+.github
+.gitignore
+
+# Secrets and local env
+.env
+.env.*
+!.env.example
+
+# Python caches and virtualenvs
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+.venv
+venv
+
+# Local data and artifacts (the model service trains inside the container)
+data/
+*.zip
+*.db
+*.joblib
+
+# Not needed at runtime
+tests/
+docs/
+loadtest/
+scripts/
+*.md
+pytest.ini
+ruff.toml
+requirements-dev.txt
+Makefile
