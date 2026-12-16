@@ -74,5 +74,52 @@ class SafeFetchTests(unittest.TestCase):
                 dse_csv.download_to("https://localhost/x.csv", "unused.bin", 1000)
 
 
+class ArchiveLimitTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        self.dir = tempfile.mkdtemp()
+
+    def _path(self, name):
+        import os
+
+        return os.path.join(self.dir, name)
+
+    def test_gzip_bomb_is_stopped_and_cleaned_up(self):
+        import gzip
+        import os
+
+        from app.services import dse_csv
+
+        src = self._path("bomb.csv.gz")
+        with gzip.open(src, "wb") as fh:
+            fh.write(b"0" * 5_000_000)  # ~5 KB compressed
+        with self.assertRaises(ValueError):
+            dse_csv.decompress_if_needed(src, max_bytes=1_000_000)
+        self.assertFalse(os.path.exists(src + ".unpacked.csv"))
+
+    def test_zip_bomb_is_stopped(self):
+        import zipfile
+
+        from app.services import dse_csv
+
+        src = self._path("bomb.zip")
+        with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("big.csv", b"0" * 5_000_000)
+        with self.assertRaises(ValueError):
+            dse_csv.decompress_if_needed(src, max_bytes=1_000_000)
+
+    def test_archive_under_the_limit_unpacks(self):
+        import gzip
+
+        from app.services import dse_csv
+
+        src = self._path("ok.csv.gz")
+        with gzip.open(src, "wb") as fh:
+            fh.write(b"Date,Scrip,Open,High,Low,Close,Volume\n")
+        out = dse_csv.decompress_if_needed(src, max_bytes=1_000_000)
+        self.assertTrue(out.read_text().startswith("Date,Scrip"))
+
+
 if __name__ == "__main__":
     unittest.main()

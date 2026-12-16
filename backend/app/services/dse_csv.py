@@ -14,6 +14,7 @@ recorded later (price_adjustments) are re-applied, so a re-import never undoes t
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -142,20 +143,40 @@ def _merge_report(total: dict, part: dict) -> None:
             total[k] = total.get(k, 0) + v
 
 
-def decompress_if_needed(path: str | Path) -> Path:
+# Largest CSV an uploaded or downloaded .gz/.zip may unpack to. The archive itself is capped by MAX_UPLOAD_BYTES, but a
+# small archive can expand to many gigabytes (a "zip bomb") and fill the disk; the full dse_data.csv is ~90 MB.
+MAX_UNPACKED_BYTES = int(os.getenv("MAX_UNPACKED_BYTES", str(1_000_000_000)))
+
+
+def _copy_capped(src, out: Path, limit: int) -> None:
+    size = 0
+    try:
+        with open(out, "wb") as dst:
+            while chunk := src.read(1 << 20):
+                size += len(chunk)
+                if size > limit:
+                    raise ValueError(f"the archive unpacks to more than {limit:,} bytes (MAX_UNPACKED_BYTES)")
+                dst.write(chunk)
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+
+
+def decompress_if_needed(path: str | Path, max_bytes: int | None = None) -> Path:
     """If `path` is a .gz or .zip archive (detected by its first bytes), stream the CSV inside to a sibling file
-    and return that path; otherwise return `path` unchanged. Never loads the file into memory."""
+    and return that path; otherwise return `path` unchanged. Never loads the file into memory, and stops with
+    ValueError once the unpacked file passes `max_bytes` (default MAX_UNPACKED_BYTES)."""
     import gzip
-    import shutil
     import zipfile
 
+    limit = MAX_UNPACKED_BYTES if max_bytes is None else max_bytes
     path = Path(path)
     with open(path, "rb") as fh:
         magic = fh.read(4)
     if magic[:2] == b"\x1f\x8b":
         out = path.with_name(path.name + ".unpacked.csv")
-        with gzip.open(path, "rb") as src, open(out, "wb") as dst:
-            shutil.copyfileobj(src, dst, 1 << 20)
+        with gzip.open(path, "rb") as src:
+            _copy_capped(src, out, limit)
         return out
     if magic == b"PK\x03\x04":
         out = path.with_name(path.name + ".unpacked.csv")
@@ -163,8 +184,10 @@ def decompress_if_needed(path: str | Path) -> Path:
             names = [n for n in zf.namelist() if n.lower().endswith(".csv")] or zf.namelist()
             if not names:
                 raise ValueError("the zip file is empty")
-            with zf.open(names[0]) as src, open(out, "wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
+            if zf.getinfo(names[0]).file_size > limit:
+                raise ValueError(f"the archive unpacks to more than {limit:,} bytes (MAX_UNPACKED_BYTES)")
+            with zf.open(names[0]) as src:
+                _copy_capped(src, out, limit)
         return out
     return path
 
