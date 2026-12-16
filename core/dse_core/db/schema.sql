@@ -360,6 +360,80 @@ CREATE TABLE IF NOT EXISTS fund_manager_picks (
 );
 CREATE INDEX IF NOT EXISTS ix_fund_manager_picks_symbol ON fund_manager_picks (symbol, as_of);
 
+-- v7: Top 10 ranking model (backend/app/services/ranking). Model versions with the metrics that justified them, the
+-- walk-forward backtests, the daily Top 10 lists (immutable once written) and their outcomes, and the job log.
+CREATE TABLE IF NOT EXISTS rank_models (
+    version TEXT PRIMARY KEY,                    -- rank-YYYYMMDD-HHMMSS
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    status TEXT NOT NULL CHECK (status IN ('production','retired','rejected')),
+    train_from TEXT, train_to TEXT, n_rows INTEGER,
+    backtest_id INTEGER,                         -- the walk-forward run that justified (or rejected) it
+    description_json TEXT,                       -- chosen family, hyperparameters, liquidity floor, gate, validation scores
+    metrics_json TEXT,                           -- backtest summary
+    decision TEXT,                               -- why it was promoted or not
+    promoted_at TEXT, retired_at TEXT,
+    artifact BLOB                                -- the fitted model (pickle written by ranking/model.py only)
+);
+
+CREATE TABLE IF NOT EXISTS rank_backtests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    date_from TEXT, date_to TEXT,
+    summary_json TEXT NOT NULL,
+    folds_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS rank_backtest_daily (
+    backtest_id INTEGER NOT NULL REFERENCES rank_backtests(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,                          -- the day the list was made; returns are to the next session
+    top_ret REAL, top_open_ret REAL, market_ret REAL, market_vw_ret REAL, excess REAL,
+    turnover_cost REAL, net_ret REAL, net_excess REAL, ic REAL, dsex_ret REAL,
+    n_picks INTEGER, hits INTEGER, ups INTEGER,
+    picks TEXT,                                  -- JSON list of codes, best first
+    PRIMARY KEY (backtest_id, date)
+);
+
+CREATE TABLE IF NOT EXISTS top10_predictions (
+    as_of TEXT NOT NULL,                         -- last session whose prices were used
+    rank INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    score REAL NOT NULL,                         -- combined within-day percentile (0..1)
+    p_beat REAL, p_up REAL,                      -- calibrated P(beats the market average) and P(rises) next session
+    high_confidence INTEGER NOT NULL DEFAULT 0,
+    close REAL NOT NULL,                         -- close on as_of, as stored then
+    sector TEXT, category TEXT,
+    reasons_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (as_of, rank),
+    UNIQUE (as_of, symbol)
+);
+-- A published list never changes: refuse edits and deletes of its rows.
+CREATE TRIGGER IF NOT EXISTS top10_predictions_no_update BEFORE UPDATE ON top10_predictions
+BEGIN SELECT RAISE(ABORT, 'top10_predictions rows are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS top10_predictions_no_delete BEFORE DELETE ON top10_predictions
+BEGIN SELECT RAISE(ABORT, 'top10_predictions rows are immutable'); END;
+
+CREATE TABLE IF NOT EXISTS top10_outcomes (
+    as_of TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    eval_date TEXT NOT NULL,                     -- the next session
+    next_close REAL,
+    ret REAL,                                    -- close-to-close return as_of -> eval_date
+    market_ret REAL,                             -- equal-weighted average of the liquid market that session
+    excess REAL,
+    beat INTEGER, up INTEGER, traded INTEGER,
+    evaluated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (as_of, symbol),
+    FOREIGN KEY (as_of, symbol) REFERENCES top10_predictions (as_of, symbol)
+);
+
+CREATE TABLE IF NOT EXISTS rank_jobs (
+    job TEXT PRIMARY KEY,                        -- daily | train
+    started_at TEXT, finished_at TEXT,
+    status TEXT, message TEXT, details_json TEXT
+);
+
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT (datetime('now')),
