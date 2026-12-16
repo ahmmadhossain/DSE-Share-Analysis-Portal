@@ -1,0 +1,158 @@
+"""Backend API entry point."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+
+from dse_core.db import get_connection, init_db
+
+from . import settings
+from .routers.api import router
+from .services import analysis, dse_csv, updater
+from .services.dse_archive import DSEArchiveClient
+from .services.ml_client import ModelClient
+from .services.scheduler import DailyUpdater
+from .services.stockchartbd import StockChartBDClient
+
+logging.basicConfig(level=settings.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+log = logging.getLogger("backend")
+
+
+def prepare_database() -> None:
+    """Create the schema, drop any old synthetic demo rows, and bulk-load dse_data.csv into an empty database."""
+    conn = get_connection(settings.DB_PATH)
+    try:
+        init_db(conn)
+        updater.purge_demo_data(conn)
+        if not dse_csv.has_real_data(conn):
+            if Path(settings.DSE_CSV_PATH).exists():
+                log.info("no DSE data yet: importing %s (takes about a minute)", settings.DSE_CSV_PATH)
+                dse_csv.import_dse_csv(conn, settings.DSE_CSV_PATH)
+            elif settings.DSE_CSV_URL:
+                # In the background so the API (and the host's health check) comes up straight away.
+                threading.Thread(target=seed_from_url, name="seed-from-url", daemon=True).start()
+            else:
+                log.warning(
+                    "no DSE data and %s not found: import it with scripts/import_dse_csv.py or the Data page", settings.DSE_CSV_PATH
+                )
+    finally:
+        conn.close()
+
+
+def seed_from_url() -> None:
+    """Download DSE_CSV_URL to a temp file and bulk-import it (chunked, low memory)."""
+    import os
+    import tempfile
+
+    tmp = tempfile.NamedTemporaryFile(prefix="dse_seed_", suffix=".bin", delete=False)
+    tmp.close()
+    conn = get_connection(settings.DB_PATH)
+    try:
+        log.info("no DSE data yet: downloading %s", settings.DSE_CSV_URL)
+        dse_csv.download_to(settings.DSE_CSV_URL, tmp.name, settings.MAX_UPLOAD_BYTES)
+        dse_csv.import_dse_csv(conn, tmp.name, label=settings.DSE_CSV_URL.rsplit("/", 1)[-1])
+        analysis.clear_signal_cache()
+    except Exception:
+        log.exception("seeding from DSE_CSV_URL failed; import the file on the Data page instead")
+    finally:
+        conn.close()
+        os.unlink(tmp.name)
+
+
+def warm_cache(app: FastAPI) -> None:
+    def job():
+        conn = get_connection(settings.DB_PATH)
+        try:
+            t0 = time.perf_counter()
+            sigs, skipped = analysis.scan(conn, None, app.state.model.predict, settings.DEFAULT_CAPITAL, analysis.get_config())
+            log.info("signal cache warmed: %s signals, %s skipped in %.0fs", len(sigs), len(skipped), time.perf_counter() - t0)
+        finally:
+            conn.close()
+
+    threading.Thread(target=job, name="warm-signal-cache", daemon=True).start()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    prepare_database()
+    app.state.model = ModelClient(settings.MODEL_URL)
+    app.state.source = StockChartBDClient(settings.STOCKCHARTBD_URL, settings.STOCKCHARTBD_HOURLY_BUDGET)
+    app.state.dse_client_factory = lambda: DSEArchiveClient(settings.DSE_BASE_URL)
+    app.state.scheduler = None
+    if settings.AUTO_UPDATE:
+        app.state.scheduler = DailyUpdater(
+            settings.DB_PATH,
+            app.state.dse_client_factory,
+            settings.AUTO_UPDATE_TIME,
+            on_success=(lambda: warm_cache(app)) if settings.WARM_SIGNAL_CACHE else None,
+        )
+        app.state.scheduler.start()
+    if settings.EMBED_MODEL_SERVICE:
+        threading.Thread(target=bootstrap_embedded_model, name="model-bootstrap", daemon=True).start()
+    yield
+    if app.state.scheduler:
+        app.state.scheduler.stop()
+
+
+def bootstrap_embedded_model() -> None:
+    """Embedded mode: train once in the background if there is no model yet (same rule as model_app.bootstrap)."""
+    from model_app import main as model_main
+    from model_app.training import NotEnoughData
+
+    if model_main.predictor.loaded:
+        return
+    time.sleep(30)  # let start-up (and any first import) settle first
+    try:
+        model_main.retrain()
+        log.info("embedded model trained")
+    except Exception as exc:  # HTTPException(422) when there is not enough data yet
+        detail = getattr(exc, "detail", exc)
+        if isinstance(exc, NotEnoughData) or getattr(exc, "status_code", None) in (409, 422):
+            log.warning("starting without a model: %s", detail)
+        else:
+            log.exception("embedded model training failed")
+
+
+app = FastAPI(
+    title="DSE Signal Portal API",
+    version="2.0.0",
+    lifespan=lifespan,
+    description="Multi-timeframe analysis, signals, risk plans and portfolio allocation for DSE shares, on real DSE "
+    "daily data kept current from www.dse.com.bd. Decision support, not investment advice.",
+)
+
+
+if settings.EMBED_MODEL_SERVICE:
+    from model_app.main import app as model_api  # noqa: E402  (optional dependency, embedded mode only)
+
+    app.mount("/_model", model_api)
+
+
+@app.middleware("http")
+async def access_log(request: Request, call_next):
+    rid, start = uuid.uuid4().hex[:8], time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        log.exception("req=%s %s %s unhandled error", rid, request.method, request.url.path)
+        raise
+    log.info(
+        "req=%s %s %s status=%s ms=%.1f", rid, request.method, request.url.path, response.status_code, (time.perf_counter() - start) * 1000
+    )
+    response.headers["X-Request-ID"] = rid
+    return response
+
+
+@app.get("/health", tags=["ops"])
+def health(request: Request):
+    return {"status": "ok", "model": request.app.state.model.health()}
+
+
+app.include_router(router)
