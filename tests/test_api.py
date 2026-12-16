@@ -108,6 +108,13 @@ class ApiTests(unittest.TestCase):
     def test_model_endpoints_when_service_down(self):
         self.assertEqual(self.client.get("/api/v1/model/info").status_code, 503)
 
+    def test_market_overview(self):
+        o = self.client.get("/api/v1/market/overview", params={"top": 3}).json()
+        self.assertEqual(o["as_of"], "2025-02-26")
+        self.assertLessEqual(len(o["gainers"]), 3)
+        self.assertEqual(set(o["returns"]), {"7d", "30d", "90d", "365d"})
+        self.assertEqual(self.client.get("/api/v1/market/overview", params={"top": 0}).status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,7 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **AI layer** | Calibrated probability of success and of hitting the stop, gated by walk-forward evaluation |
 | **Persistence** | Raw OHLCV, indicators, model outputs, signals and an audit log in SQLite |
 | **UI** | Interactive charts with indicator panels and overlays, market scanner, portfolio planner, data and model pages |
+| **Market overview** | Top gainers and losers, most traded, volume spikes, advance/decline breadth, new 52-week highs/lows and 7/30/90/365-day returns for the latest session |
 
 ## Architecture
 

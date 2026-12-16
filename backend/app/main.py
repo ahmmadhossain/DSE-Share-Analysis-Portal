@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from dse_core.db import get_connection, init_db
 
 from . import settings
+from .routers import market as market_routes
 from .routers.api import router
 from .services import analysis, dse_csv, updater
 from .services.dse_archive import DSEArchiveClient
@@ -156,3 +157,5 @@ def health(request: Request):
 
 
 app.include_router(router)
+for feature in (market_routes,):
+    app.include_router(feature.router)
