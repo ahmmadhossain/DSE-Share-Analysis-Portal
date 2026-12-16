@@ -64,6 +64,7 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **Screener** | Filter all shares by price, change, RSI, volume spike, 52-week position, sector, category and signal; save filters by name; ready-made presets |
 | **Interactive chart** | Candlestick chart per share with zoom, pan, crosshair and tooltips; Daily / Weekly / Monthly; SMA, EMA and Bollinger overlays; volume, RSI and MACD panels; the engines' swing points (HH/HL/LH/LL), Fibonacci levels, stored signal history and today's signal with stop and targets; Adjusted / Unadjusted; type-to-search shares and a shareable `?symbol=` link; horizontal lines, a trendline and the toolbar's sketch tools |
 | **Stock page** | 52-week high/low and position in the range, 7-day to 1-year and YTD returns, 30-day liquidity; Adjusted / Unadjusted price toggle |
+| **News & financials** | Company announcements, results, dividends and record dates from the public DSE company pages, kept current automatically; each announcement marked on the share's price chart; the price and volume reaction to every announcement (abnormal return against the DSEX over 1/3/5/10 trading days, abnormal volume, run-up) and an event study per announcement type for one share and for the whole market; EPS, NAV, P/E, P/B and dividend yield over the years against the year-end price; a simple keyword sentiment tag, labelled as such |
 | **Watchlist and portfolio tracker** | Named watchlists with the latest price, RSI and signal; a buy/sell journal with average cost and unrealised/realised profit and loss, adjusted for bonus and rights issues |
 
 ## Architecture
@@ -98,6 +99,8 @@ the reasons behind it, a stop-loss, targets and a position size.
 | Daily update | Fetches every trading day since the last stored day from the DSE Day End Archive, with paging, rate limiting and retries. Idempotent upserts | `services/dse_archive.py`, `services/updater.py` |
 | Corporate actions | When DSE's "yesterday close" differs from the stored close by more than 2 %, earlier bars are back-adjusted once and the adjustment is recorded | `updater.store_rows` |
 | Scheduling | At start-up if behind, then daily at 15:30 Asia/Dhaka. Also from the UI (**Refresh DSE data**) or `scripts/update_dse_data.py` | `services/scheduler.py` |
+| Company news and financials | The public pages `www.dse.com.bd/company/{CODE}` (snapshot, about two years of announcements, dividend history, audited yearly figures, interim results) and `www.dse.com.bd/news` (the 50 newest disclosures of the market) embed their data in the HTML, so one request per share is enough. robots.txt allows both. Requests are 1.5 s apart, gzip-compressed and retried only on transient errors | `services/dse_company.py` |
+| News schedule | The news feed every 30 minutes Sun-Thu 09:00-18:00 (every 3 hours otherwise), re-reading the page of any share that just published results or a dividend; every company page daily at 16:30 and at start-up, skipping pages read in the last 20 hours. Idempotent upserts; when the site is unreachable the stored data stays and the error is shown on the page and at `GET /api/v1/news/status` | `services/company_data.py`, `services/scheduler.py` |
 
 ## Quick start
 
@@ -147,6 +150,11 @@ All settings are environment variables (see `.env.example`); no secrets are requ
 | `DSE_CSV_URL` | (empty) | https link to the historical file, imported when the database is empty |
 | `AUTO_UPDATE` | `true` | Daily update from www.dse.com.bd |
 | `AUTO_UPDATE_TIME` | `15:30` | Time of the daily update (Asia/Dhaka; the market closes at 14:30) |
+| `NEWS_AUTO_UPDATE` | same as `AUTO_UPDATE` | Keep company news and financials current from the DSE company pages |
+| `NEWS_POLL_MINUTES` | `30` | How often the DSE news feed is checked in market hours |
+| `NEWS_REFRESH_TIME` | `16:30` | Daily pass over every company page (Asia/Dhaka) |
+| `NEWS_SYMBOLS` | (empty) | Comma-separated codes to follow; empty means every active share |
+| `NEWS_REQUEST_GAP_S` | `1.5` | Seconds between two requests to www.dse.com.bd |
 | `TRAIN_MAX_BARS` | `1500` | Daily bars per share used to train the AI model (use `500` on a 1 GB host) |
 | `DEFAULT_CAPITAL` | `1000000` | Default capital (BDT) for the portfolio planner |
 | `MAX_UPLOAD_BYTES` | `300000000` | Largest file accepted by the upload endpoint |
@@ -219,6 +227,11 @@ always shows the current report. Details, failure cases and caveats: [docs/MODEL
   share's data changes, and the scheduler warms the cache after each update.
 - The DSE archive endpoint is the website's internal API. If DSE changes it, the updater fails visibly (sidebar,
   logs, `ingest_runs`) and `dse_archive.py` needs adjusting.
+- News & Financials: the event study measures association only, not cause; the market-adjusted model assumes a beta of 1,
+  and a share with only a few announcements gives noisy averages. Facts such as record dates, dividend percentages and
+  EPS are read from the announcement text with simple patterns and can be missed when DSE words them differently. The
+  sentiment tag is a keyword count (EPS change for results), not a language model. DSE pages hold about two years of
+  announcements per company, so older history is not available.
 - Trading models are simple, transparent setups, not validated strategies. Transaction costs, circuit breakers and
   settlement rules are not modelled, and "Sell" means avoid or exit (no retail short selling).
 
@@ -227,8 +240,8 @@ always shows the current report. Details, failure cases and caveats: [docs/MODEL
 The market tools above use only the portal's own DSE daily data. Not built yet:
 
 - Intraday (1-minute, hourly) charts and market depth: these need a licensed real-time DSE feed.
-- Company fundamentals (EPS, P/E, NAV, dividends), taken from the DSE company pages.
-- News summaries with AI, from DSE's own news archive and with a clear disclaimer.
+- News summaries with AI (the News & Financials page uses a transparent keyword sentiment tag instead).
+- Using news and fundamentals as inputs to the signal engine and the AI model (they are shown beside the signal today, not scored).
 - A chart replay mode for practice.
 - User accounts, so that watchlists, saved screens and portfolios belong to individual users.
 

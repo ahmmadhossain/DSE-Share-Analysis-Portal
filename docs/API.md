@@ -442,5 +442,61 @@ A buy/sell journal (`trades` table) with holdings and profit/loss derived from i
             "realized_pl": 0.0, "day_change": -1000.0}}
 ```
 
+## News and company financials
+Announcements, financial results and dividends from the public DSE company pages (`www.dse.com.bd/company/{CODE}`) and the market news feed (`www.dse.com.bd/news`), stored in `company_news`, `company_profile`, `company_financials` and `company_dividends`. The backend keeps them current on its own (`NEWS_AUTO_UPDATE`): the feed every 30 minutes Sun-Thu 09:00-18:00 and every 3 hours otherwise, re-reading the page of any share that just published results or a dividend, and every company page daily at 16:30 (pages read in the last 20 hours are skipped). Requests are 1.5 s apart. When DSE cannot be reached the stored data is kept and the error is reported in `/news/status`.
+
+Each item gets a normalised `event_type`: `earnings`, `dividend` (declarations), `corporate_action` (record date, spot, suspension, disbursement), `agm`, `board_meeting`, `rating`, `price_sensitive` (other) or `notice` (routine, such as mutual-fund NAVs). `record_date`, `cash_dividend_pct`, `stock_dividend_pct`, `eps`, `eps_prev` (comparable period) and `nav` are read from the text with simple patterns and are `null` when not written in a recognised form. `sentiment` (-1 to 1) and `sentiment_label` are a transparent keyword score: for results the relative EPS change, for a dividend declaration +0.5 (-0.5 for "no dividend"), routine notices 0, otherwise positive minus negative keywords. It is not a language model.
+
+### GET /api/v1/news
+Newest first. Filters: `symbol`, `event_type` (repeat), `since`, `until`, `search` (title, text or code), `sentiment`, `limit` (1-2000, default 200).
+```json
+{"count": 45, "returned": 1, "sentiment_note": "Sentiment is a simple keyword score (EPS change for results), not a language model.",
+ "items": [{"id": "6c1d...", "symbol": "BDCOM", "published_date": "2026-11-12", "published_time": null, "category": "Financials",
+            "event_type": "earnings", "title": "Q1 Financials", "body": "(Q1 Un-audited): EPS was Tk. 0.25 for July-September 2026 as against Tk. 0.33 ...",
+            "record_date": null, "cash_dividend_pct": null, "stock_dividend_pct": null, "eps": 0.25, "eps_prev": 0.33, "nav": 15.41,
+            "sentiment": -0.242, "sentiment_label": "negative", "fetched_at": "2026-12-16 17:33:32"}],
+ "event_types": {"earnings": "Earnings (quarterly / annual results)", "...": "..."}}
+```
+
+### GET /api/v1/news/status
+Counts, freshness, the schedule and the last run of each job (`poll`, `refresh`, `follow_up`, `manual`) with its message and failures: `{"news_items", "news_symbols", "latest_news_date", "companies_read", "companies_failed", "last_company_read_at", "universe", "by_event_type", "failed": [{"symbol", "last_attempt", "message"}], "jobs": {"poll": {"started_at", "finished_at", "status": "ok|partial|failed|running", "message", "details"}}, "running": {...}, "auto_update": true, "schedule": {"poll_minutes": 30, "refresh_at": "16:30", "next_poll", "next_refresh"}}`.
+
+### POST /api/v1/news/refresh
+`202`, runs in the background (poll `/news/status`). Body (all optional): `{"symbols": ["BDCOM"], "force": false, "latest_only": false}`. Without `symbols` every active share is read; `force` re-reads pages read in the last 20 hours; `latest_only` reads only the market feed (one request). Returns `{"status": "busy"}` while a job runs.
+
+### GET /api/v1/company/{symbol}/events
+The price and volume reaction to each of the share's announcements, from the stored daily bars (adjusted for bonus and rights issues). Day 0 is the first session on or after the publication date, or the next one when the feed timed it at or after the 14:30 close. Abnormal return = the share's daily return minus the market's (the DSEX index, `00DSEX`, or the equal-weighted average of all shares when it is not stored). `car_h` is the cumulative abnormal return over days 0..h-1 in %, `ret_h` the raw return from the close before day 0, `abvol_h` the average volume over days 0..h-1 divided by the average over days -60..-6, `t_h` = CAR / (daily abnormal-return volatility over days -60..-6 x sqrt(h)), `runup` the CAR over days -5..-1. `status` is `ok`, `pending` (no session after it yet) or `too little history before the event`. Parameters: `horizons` (repeat, 1-60, default 1, 3, 5, 10), `event_type` (repeat), `since`. `by_type`, `earnings_by_eps_change` and `by_sentiment` average the reactions per group: `n`, `mean_car`, `median_car`, `pct_positive`, cross-sectional `t_stat`, `significant` (|t| >= 1.96 over at least 5 events) and `mean_abnormal_volume`, per horizon.
+```json
+{"symbol": "BDCOM", "horizons": [1, 3, 5, 10], "market_proxy": "DSEX index (00DSEX)",
+ "method": {"estimation_window": [-60, -6], "runup_days": 5, "close_time": "14:30"}, "counts": {"ok": 45},
+ "events": [{"published_date": "2026-10-28", "event_type": "dividend", "title": "Dividend Declaration", "cash_dividend_pct": 10.0,
+             "record_date": "2026-11-19", "sentiment_label": "positive", "day0": "2026-10-28", "status": "ok", "price_before": 28.0,
+             "runup": 1.2, "sd_daily": 2.1, "car_1": 5.976, "ret_1": 6.1, "abvol_1": 0.9, "t_1": 2.8, "car_5": 7.53, "abvol_5": 0.86, "t_5": 1.76, "...": "..."}],
+ "by_type": [{"group": "dividend", "label": "Dividend declaration", "events": 4,
+              "horizons": {"5": {"n": 4, "mean_car": 10.616, "median_car": 9.9, "pct_positive": 100.0, "t_stat": 3.1, "significant": false,
+                                 "mean_abnormal_volume": 1.4}, "...": "..."}}],
+ "earnings_by_eps_change": ["..."], "by_sentiment": ["..."],
+ "disclaimer": "Correlation is not causation: ..."}
+```
+`404` for an unknown share, `422` for a bad horizon or type.
+
+### GET /api/v1/events/study
+The same measurement pooled over every share with stored announcements (or the `symbol` codes given, repeat), grouped the same way, plus the ten largest abnormal gains and falls at the longest horizon. Parameters: `horizons`, `event_type` (default: every type except `notice`), `since` (default three years ago). Cached until the news, the prices or the parameters change. Response: `{"since", "horizons", "event_types", "market_proxy", "symbols", "events", "events_measured", "by_type", "earnings_by_eps_change", "by_sentiment", "largest_gains", "largest_falls", "disclaimer"}`.
+
+### GET /api/v1/company/{symbol}/financials
+The company profile from its DSE page (name, sector, category, year end, face value, EPS, NAV, P/E, dividend yield, 52-week range, AGM date, DSE's as-of date), the audited figures per year set against our year-end close, dividends, interim results, the shareholding pattern and the results read from announcements. `current` uses our latest stored close: P/E = close / latest audited EPS, P/B = close / NAV per share, dividend yield = last cash dividend % x face value / close. `annual[]` adds `price_fy_end`, `eps_growth_pct`, `price_return_fy_pct` and `price_return_next_12m_pct`; `correlation` gives Pearson r between EPS growth and those price changes (only with 4 or more years; indicative). `freshness` says when the page was last read and whether the last attempt failed. `404` until the company page has been read.
+```json
+{"symbol": "BDCOM", "profile": {"name": "BDCOM Online Ltd.", "sector": "IT", "category": "A", "year_end": "June", "eps": 0.86, "nav": 15.58,
+                                "pe": 38.84, "dividend_yield": 2.12, "as_of": "2026-12-15", "fetched_at": "2026-12-16 17:33:32", "...": "..."},
+ "current": {"price": 33.4, "price_date": "2026-12-15", "pe": 38.84, "pb": 2.14, "dividend_yield_pct": 1.5},
+ "annual": [{"year": 2025, "fy_end": "2025-06-30", "eps": 0.86, "nav": 15.58, "profit_mn": 51.73, "pe_dse": 27.34, "dividend": "5.00, 5%B",
+             "dividend_yield": 2.12, "price_fy_end": 23.6, "eps_growth_pct": -3.4, "price_return_fy_pct": -4.7, "price_return_next_12m_pct": 41.1}],
+ "dividends": [{"year": 2025, "cash_pct": 5.0, "stock_pct": 5.0, "yield_pct": 2.12, "rights": null}],
+ "results_from_announcements": [{"published_date": "2026-11-12", "title": "Q1 Financials", "eps": 0.25, "eps_prev": 0.33, "nav": 15.41}],
+ "correlation": {"eps_growth_vs_fy_return": {"r": 0.86, "n": 7}, "eps_growth_vs_next_12m_return": {"r": -0.12, "n": 7}, "note": "..."},
+ "freshness": {"last_attempt": "2026-12-16 17:33:32", "last_success": "2026-12-16 17:33:32", "status": "ok", "message": null},
+ "interim": {"periodEnds": {"q1": "202609"}, "rows": ["..."]}, "share_pattern": ["..."], "disclaimer": "..."}
+```
+
 ## Model service (internal, port 8001)
 `GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.
