@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest import mock
 
+import pandas as pd
 from _market_data import build_db
 
 from app.services import fund_manager as fm
@@ -395,13 +396,32 @@ class StoreAndTrackRecordTests(unittest.TestCase):
         self.assertIsNone(ev["returns"]["1"])
 
     def test_cache_per_trading_day_and_stale_runs(self):
+        self.assertIsNone(store.latest_report(self.conn))
         run_id = self._save([])
-        self.assertEqual(store.cached_run(self.conn, self.days[-1], "fake-model")["id"], run_id)
-        self.assertIsNone(store.cached_run(self.conn, self.days[-1], "other-model"))
+        self.assertEqual(store.cached_run(self.conn, self.days[-1])["id"], run_id)  # any model: one report per data day
+        self.assertIsNone(store.cached_run(self.conn, self.days[-2]))
+        self.assertEqual(store.latest_report(self.conn)["id"], run_id)
+        self.assertEqual(store.typical_cost(self.conn), 0.0123)
         stale = store.create_run(self.conn, "user", "fake-model", self.days[-1])
         self.assertEqual(store.running_run(self.conn), stale)
         store.fail_stale_runs(self.conn)
         self.assertEqual(store.get_run(self.conn, stale)["status"], "failed")
+
+
+class MigrationTests(unittest.TestCase):
+    def test_v7_database_gets_the_new_columns_and_keeps_its_runs(self):
+        from dse_core.db import connection
+
+        conn = build_db()
+        for col in ("data_key", "top10_as_of", "models_used"):
+            conn.execute(f"ALTER TABLE fund_manager_runs DROP COLUMN {col}")  # as a v7 database
+        conn.execute("INSERT INTO fund_manager_runs (trigger, model, status, as_of, cost_usd) VALUES ('user','m','ok','2025-01-02',0.2)")
+        conn.commit()
+        self.assertEqual(connection.init_db(conn), 8)
+        connection.init_db(conn)  # idempotent
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(fund_manager_runs)")}
+        self.assertTrue({"data_key", "top10_as_of", "models_used"} <= cols)
+        self.assertEqual(store.cached_run(conn, "2025-01-02")["model"], "m")  # an old report still counts for its day
 
 
 class StartTests(unittest.TestCase):
@@ -430,25 +450,95 @@ class StartTests(unittest.TestCase):
 
     def test_run_cache_and_rate_limit(self):
         rep = {**REPORT, "decision": "no_candidate", "picks": [], "no_candidate_reason": "quiet"}
-        out = self._start(FakeClient([reply([call("submit_report", rep)])]))
+        self.assertEqual(self._start(FakeClient([]))["status"], "confirm_required")  # a person must confirm the cost
+        out = self._start(FakeClient([reply([call("submit_report", rep)])]), confirm_cost=True)
         self.assertEqual(out["status"], "finished")
         run = store.get_run(self.conn, out["run_id"])
-        self.assertEqual((run["status"], run["as_of"], run["model"]), ("no_candidate", repo.last_daily_date(self.conn), "fake-model"))
+        last = repo.last_daily_date(self.conn)
+        self.assertEqual((run["status"], run["as_of"], run["model"]), ("no_candidate", last, "fake-model"))
+        self.assertEqual(run["data_key"], f"{last}|-")
         self.assertEqual(self._start(FakeClient([]))["status"], "cached")
-        self.assertEqual(self._start(FakeClient([reply([call("submit_report", rep)])]), force=True, per_hour=2)["status"], "finished")
-        self.assertEqual(self._start(FakeClient([]), force=True, per_hour=2)["status"], "rate_limited")
+        self.assertEqual(self._start(FakeClient([]), confirm_cost=True, per_hour=2)["status"], "cached")
+        self.assertEqual(self._start(FakeClient([]), trigger="scheduled")["status"], "cached")
         self.assertFalse(fm.is_running())
+
+    def test_unchanged_data_makes_no_model_call_until_new_prices(self):
+        rep = {**REPORT, "decision": "no_candidate", "picks": [], "no_candidate_reason": "quiet"}
+        first = FakeClient([reply([call("submit_report", rep)])])
+        self.assertEqual(self._start(first, trigger="scheduled")["status"], "finished")
+        self.assertEqual(len(first.requests), 1)
+        idle = FakeClient([])
+        for kw in ({}, {"confirm_cost": True}, {"trigger": "scheduled"}, {"confirm_cost": True, "per_hour": 100}):
+            self.assertEqual(self._start(idle, **kw)["status"], "cached")
+        self.assertEqual(idle.requests, [])  # no model call while the data is unchanged
+        fr = fm.freshness(self.conn, idle)
+        self.assertTrue(fr["is_current"])
+        self.assertFalse(fr["refresh_allowed"])
+        self.assertIn("no new market data", fr["refresh_reason"])
+
+        new_day = self._add_day()  # the next DSE update arrives
+        fr = fm.freshness(self.conn, idle)
+        self.assertEqual((fr["is_current"], fr["new_data_since_report"], fr["refresh_allowed"]), (False, True, True))
+        self.assertEqual(fr["data"]["price_date"], new_day)
+        nxt = FakeClient([reply([call("submit_report", rep)])])
+        out = self._start(nxt, trigger="scheduled")
+        self.assertEqual(out["status"], "finished")
+        self.assertEqual(len(nxt.requests), 1)
+        self.assertEqual(store.get_run(self.conn, out["run_id"])["as_of"], new_day)
+        self.assertEqual(store.latest_report(self.conn)["id"], out["run_id"])
+
+    def test_scheduled_run_tries_once_per_data_day(self):
+        failing = FakeClient([LLMError("provider down")])
+        self.assertEqual(self._start(failing, trigger="scheduled")["status"], "finished")
+        self.assertEqual(store.list_runs(self.conn, 1)[0]["status"], "failed")
+        again = FakeClient([])
+        self.assertEqual(self._start(again, trigger="scheduled")["status"], "skipped")  # e.g. the 3-hourly fallback cycle
+        self.assertEqual(again.requests, [])
+        self.assertEqual(self._start(again)["status"], "confirm_required")  # a person may retry, with confirmation
+        rep = {**REPORT, "decision": "no_candidate", "picks": [], "no_candidate_reason": "quiet"}
+        self.assertEqual(self._start(FakeClient([reply([call("submit_report", rep)])]), confirm_cost=True)["status"], "finished")
+
+    def test_rate_limit_for_new_data(self):
+        self.assertEqual(self._start(FakeClient([LLMError("x")]), confirm_cost=True, per_hour=1)["status"], "finished")
+        self.assertEqual(self._start(FakeClient([]), confirm_cost=True, per_hour=1)["status"], "rate_limited")
+
+    def test_data_key_includes_the_top10_list_date(self):
+        last = repo.last_daily_date(self.conn)
+        self.conn.execute(
+            "INSERT INTO top10_predictions (as_of, rank, symbol, model_version, score, close) VALUES (?, 1, 'RISE', 'm1', 0.9, 40)", (last,)
+        )
+        self.conn.commit()
+        d = fm.data_state(self.conn)
+        self.assertEqual((d["price_date"], d["top10_as_of"], d["data_key"]), (last, last, f"{last}|{last}"))
+        rep = {**REPORT, "decision": "no_candidate", "picks": [], "no_candidate_reason": "quiet"}
+        client = FakeClient([reply([call("submit_report", rep)])])
+        out = self._start(client, trigger="scheduled")
+        run = store.get_run(self.conn, out["run_id"])
+        self.assertEqual(run["top10_as_of"], last)
+        self.assertIn("top10_ranking", client.requests[0]["messages"][1]["content"])
+
+    def _add_day(self) -> str:
+        last = repo.last_daily_date(self.conn)
+        nxt = str((pd.Timestamp(last) + pd.Timedelta(days=1)).date())
+        self.conn.execute(
+            """INSERT INTO ohlcv (symbol, timeframe, datetime, open, high, low, close, volume, source)
+               SELECT symbol, timeframe, ?, open, high, low, close, volume, source FROM ohlcv WHERE timeframe='D' AND datetime=?""",
+            (nxt, last),
+        )
+        self.conn.commit()
+        market.clear_cache()
+        return nxt
 
     def test_one_run_at_a_time(self):
         self.assertTrue(fm._lock.acquire(blocking=False))
         try:
-            self.assertEqual(self._start(FakeClient([]), force=True)["status"], "busy")
+            self.assertEqual(self._start(FakeClient([]), confirm_cost=True)["status"], "busy")
         finally:
             fm._lock.release()
 
     def test_crash_inside_the_run_is_recorded(self):
         with mock.patch.object(fm, "run_agent", side_effect=RuntimeError("boom")):
-            out = self._start(FakeClient([]))
+            out = self._start(FakeClient([]), confirm_cost=True)
         run = store.get_run(self.conn, out["run_id"])
         self.assertEqual(run["status"], "failed")
         self.assertIn("boom", run["error"])
@@ -486,7 +576,8 @@ class ApiTests(unittest.TestCase):
 
             rep = {**REPORT, "decision": "no_candidate", "picks": [], "no_candidate_reason": "quiet"}
             app.state.llm_client = FakeClient([reply([call("submit_report", rep)])])
-            r = client.post("/api/v1/fund-manager/run", json={"force": True})
+            self.assertEqual(client.post("/api/v1/fund-manager/run", json={}).json()["status"], "confirm_required")
+            r = client.post("/api/v1/fund-manager/run", json={"confirm_cost": True})
             self.assertEqual(r.status_code, 202, r.text)
             run_id = r.json()["run_id"]
             for _ in range(100):
@@ -496,10 +587,32 @@ class ApiTests(unittest.TestCase):
                 time.sleep(0.1)
             self.assertEqual(run["status"], "no_candidate")
             self.assertEqual(client.post("/api/v1/fund-manager/run", json={}).json()["status"], "cached")
+            self.assertEqual(client.post("/api/v1/fund-manager/run", json={"force": True}).json()["status"], "cached")
+            latest = client.get("/api/v1/fund-manager/latest").json()
+            self.assertEqual(latest["run"]["id"], run_id)
+            self.assertTrue(latest["is_current"])
+            self.assertFalse(latest["refresh_allowed"])
+            st = client.get("/api/v1/fund-manager/status").json()
+            self.assertEqual((st["saved_report"]["id"], st["is_current"]), (run_id, True))
             self.assertIn(run_id, [x["id"] for x in client.get("/api/v1/fund-manager/runs").json()["runs"]])
             self.assertEqual(client.get("/api/v1/fund-manager/track-record").status_code, 200)
-            with mock.patch.object(settings, "FUND_MANAGER_RUNS_PER_HOUR", 1):
-                self.assertEqual(client.post("/api/v1/fund-manager/run", json={"force": True}).status_code, 429)
             with mock.patch.object(settings, "API_KEY", "secret-for-test"):
                 self.assertEqual(client.post("/api/v1/fund-manager/run", json={}).status_code, 401)
                 self.assertEqual(client.get("/api/v1/fund-manager/status").status_code, 401)
+
+
+class SchedulingTests(unittest.TestCase):
+    def test_daily_report_runs_after_each_top10_cycle_even_if_the_cycle_fails(self):
+        from app.services.ranking import jobs
+
+        job = jobs.RankingJob(os.path.join(tempfile.mkdtemp(), "r.db"))
+        calls = []
+        job.after_cycle = lambda: calls.append(1)
+        with (
+            mock.patch.object(jobs.service, "needs_training", return_value=False),
+            mock.patch.object(jobs.service, "daily", return_value={"ok": 1}),
+        ):
+            self.assertEqual(job.cycle(), {"daily": {"ok": 1}})
+        with mock.patch.object(jobs.service, "needs_training", side_effect=RuntimeError("x")):
+            self.assertEqual(job.cycle(), {"status": "failed"})
+        self.assertEqual(len(calls), 2)
