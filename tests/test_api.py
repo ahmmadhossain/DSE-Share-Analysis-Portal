@@ -238,6 +238,11 @@ class ApiTests(unittest.TestCase):
         study = self.client.get("/api/v1/events/study", params={"since": "2020-01-01"}).json()
         self.assertEqual(study["events_measured"], 1)
 
+    def test_import_url_refuses_internal_addresses(self):
+        for url in ("http://example.com/x.csv", "https://127.0.0.1:8000/health", "https://169.254.169.254/latest/meta-data/"):
+            r = self.client.post("/api/v1/data/import-url", json={"url": url})
+            self.assertEqual(r.status_code, 422, url)
+
 
 if __name__ == "__main__":
     unittest.main()

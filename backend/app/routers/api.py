@@ -196,7 +196,7 @@ def import_url(req: ImportUrlRequest, conn=Depends(get_conn)):
     tmp.close()
     try:
         try:
-            dse_csv.download_to(req.url, tmp.name, settings.MAX_UPLOAD_BYTES)
+            dse_csv.download_to(req.url, tmp.name, settings.MAX_UPLOAD_BYTES, settings.ALLOW_PRIVATE_IMPORT_URLS)
         except ValueError as exc:
             raise HTTPException(422, str(exc))
         except OSError as exc:

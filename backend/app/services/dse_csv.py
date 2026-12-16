@@ -228,15 +228,13 @@ def import_dse_csv(conn: sqlite3.Connection, path: str | Path, label: str | None
     return report
 
 
-def download_to(url: str, dest: str | Path, max_bytes: int) -> int:
-    """Stream `url` (https only) to `dest` in 1 MiB chunks. Returns the byte count."""
-    import urllib.request
+def download_to(url: str, dest: str | Path, max_bytes: int, allow_private: bool = False) -> int:
+    """Stream `url` to `dest` in 1 MiB chunks. Returns the byte count. https only, and (unless allow_private) only
+    hosts on public addresses, redirects included (see safe_fetch: the URL may come from an API caller)."""
+    from .safe_fetch import open_url
 
-    if not url.lower().startswith("https://"):
-        raise ValueError("only https:// URLs are accepted")
     size = 0
-    req = urllib.request.Request(url, headers={"User-Agent": "dse-portal/2.0"})
-    with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as out:
+    with open_url(url, timeout=120, allow_private=allow_private) as r, open(dest, "wb") as out:
         while chunk := r.read(1 << 20):
             size += len(chunk)
             if size > max_bytes:

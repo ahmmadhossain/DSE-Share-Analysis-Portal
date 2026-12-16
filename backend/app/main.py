@@ -65,7 +65,7 @@ def seed_from_url() -> None:
     conn = get_connection(settings.DB_PATH)
     try:
         log.info("no DSE data yet: downloading %s", settings.DSE_CSV_URL)
-        dse_csv.download_to(settings.DSE_CSV_URL, tmp.name, settings.MAX_UPLOAD_BYTES)
+        dse_csv.download_to(settings.DSE_CSV_URL, tmp.name, settings.MAX_UPLOAD_BYTES, settings.ALLOW_PRIVATE_IMPORT_URLS)
         dse_csv.import_dse_csv(conn, tmp.name, label=settings.DSE_CSV_URL.rsplit("/", 1)[-1])
         analysis.clear_signal_cache()
     except Exception:

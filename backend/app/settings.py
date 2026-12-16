@@ -20,6 +20,9 @@ DSE_CSV_PATH = os.getenv("DSE_CSV_PATH", "/seed/dse_data.csv")
 # Optional https:// link to the same file (.csv, .csv.gz or .zip), downloaded and imported on first start when
 # DSE_CSV_PATH does not exist, e.g. on a host where the file cannot be mounted.
 DSE_CSV_URL = os.getenv("DSE_CSV_URL", "").strip()
+# POST /data/import-url and DSE_CSV_URL only fetch https:// files from public hosts (no localhost, private network or
+# cloud metadata addresses, redirects included). true: also allow private addresses, e.g. a file server on your LAN.
+ALLOW_PRIVATE_IMPORT_URLS = os.getenv("ALLOW_PRIVATE_IMPORT_URLS", "false").lower() == "true"
 # Incremental updates from the DSE website (www.dse.com.bd day-end archive).
 DSE_BASE_URL = os.getenv("DSE_BASE_URL", "https://www.dse.com.bd")
 AUTO_UPDATE = os.getenv("AUTO_UPDATE", "true").lower() == "true"
