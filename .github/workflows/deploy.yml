@@ -6,6 +6,10 @@ name: Deploy
 #   DEPLOY_USER     ubuntu
 #   DEPLOY_SSH_KEY  private SSH key that can log in to the VM
 #   DEPLOY_PATH     folder of the clone on the VM, e.g. /home/ubuntu/DSE-Share-Analysis-Portal
+# Recommended:
+#   DEPLOY_HOST_FINGERPRINT  the VM's SSH host key fingerprint (SHA256:...), so the job refuses an impostor host.
+#                            On the VM: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}'
+# Use a key made only for deployment (ssh-keygen -t ed25519 -f deploy_key), not your personal key.
 # Optional repository variable LIVE_URL (default http://DEPLOY_HOST:8501) is checked after the deploy.
 # Setup: docs/ORACLE_DEPLOY.md, "Continuous deployment".
 on:
@@ -15,13 +19,23 @@ on:
     types: [completed]
   workflow_dispatch:
 
+# Least privilege: the job only needs its secrets, not write access to the repository.
+permissions:
+  contents: read
+
 concurrency:
   group: deploy
   cancel-in-progress: false
 
 jobs:
   deploy:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    # Only a successful CI run for a push to this repository's main deploys. A pull request from a fork whose branch is
+    # also called "main" triggers workflow_run too; the event and head_repository checks keep it out.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (github.event.workflow_run.conclusion == 'success' &&
+           github.event.workflow_run.event == 'push' &&
+           github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -39,15 +53,19 @@ jobs:
 
       - name: Pull and rebuild on the server
         if: steps.cfg.outputs.enabled == 'true'
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2  # v1.2.5
+        env:
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
+          envs: DEPLOY_PATH
           command_timeout: 25m
           script: |
             set -e
-            cd "${{ secrets.DEPLOY_PATH }}"
+            cd "$DEPLOY_PATH"
             git fetch origin main
             git reset --hard origin/main
             docker compose -f docker-compose.oracle.yml up -d --build
