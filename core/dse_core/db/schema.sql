@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS ohlcv (
     volume      REAL NOT NULL CHECK (volume >= 0),
     value       REAL,                   -- traded value (BDT mn) where source provides it
     trades      INTEGER,
-    source      TEXT NOT NULL,          -- provider tag: firstapi | dse | stocknow | lankabd | synthetic
+    source      TEXT NOT NULL,          -- provider tag: firstapi | dse | lankabd | synthetic
     fetched_at  TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (symbol, timeframe, datetime),
     CHECK (open > 0 AND high > 0 AND low > 0 AND close > 0),
