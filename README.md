@@ -66,6 +66,7 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **Stock page** | 52-week high/low and position in the range, 7-day to 1-year and YTD returns, 30-day liquidity; Adjusted / Unadjusted price toggle |
 | **News & financials** | Company announcements, results, dividends and record dates from the public DSE company pages, kept current automatically; each announcement marked on the share's price chart; the price and volume reaction to every announcement (abnormal return against the DSEX over 1/3/5/10 trading days, abnormal volume, run-up) and an event study per announcement type for one share and for the whole market; EPS, NAV, P/E, P/B and dividend yield over the years against the year-end price; a simple keyword sentiment tag, labelled as such |
 | **AI fund manager** (optional) | A language model researches the whole market through the portal's read-only tools (signals, risk plans, sectors, screener, company news and financials, your holdings) and proposes up to three shares with allocation, cited evidence and what would invalidate each idea, or says there is no good candidate today. Stop and target come from the risk engine; picks the engine does not rate Buy or Watchlist are dropped. Every recommendation is stored and measured against the prices that followed (1/5/10-day return vs DSEX, stop or target first). Spending cap per run, rate limit, daily cache. Needs an LLM API key; see [docs/AI_FUND_MANAGER.md](docs/AI_FUND_MANAGER.md) |
+| **Top 10 ranking** | Our own ranking model orders every eligible share each evening by its expected next-session return against the market; the list is stored unchanged with probabilities and reasons, judged automatically on the next close, and shown with its live prediction rate, a 2-year walk-forward backtest against the market average and random picks, and every model version with the reason it was promoted or rejected ([details](docs/RANKING_MODEL.md)) |
 | **Watchlist and portfolio tracker** | Named watchlists with the latest price, RSI and signal; a buy/sell journal with average cost and unrealised/realised profit and loss, adjusted for bonus and rights issues |
 
 ## Architecture
@@ -156,6 +157,10 @@ All settings are environment variables (see `.env.example`); no secrets are requ
 | `NEWS_REFRESH_TIME` | `16:30` | Daily pass over every company page (Asia/Dhaka) |
 | `NEWS_SYMBOLS` | (empty) | Comma-separated codes to follow; empty means every active share |
 | `NEWS_REQUEST_GAP_S` | `1.5` | Seconds between two requests to www.dse.com.bd |
+| `RANK_AUTO` | same as `AUTO_UPDATE` | Make the Top 10 list after each DSE update, judge the previous one, retrain weekly |
+| `RANK_RETRAIN_DAYS` | `7` | Re-run the walk-forward backtest and retrain when the ranking model is this many days old |
+| `RANK_COST_PER_SIDE_PCT` | `0.40` | Trading cost per buy or sell assumed in the ranking backtest |
+| `RANK_EXCLUDE_CATEGORIES` | `Z` | DSE categories never put in the Top 10 (comma-separated) |
 | `TRAIN_MAX_BARS` | `1500` | Daily bars per share used to train the AI model (use `500` on a 1 GB host) |
 | `DEFAULT_CAPITAL` | `1000000` | Default capital (BDT) for the portfolio planner |
 | `MAX_UPLOAD_BYTES` | `300000000` | Largest file accepted by the upload endpoint |
@@ -200,12 +205,24 @@ beats the constant baseline.
 Measured on 413 active shares, 539,549 rows (2014-06 → 2025-02). The numbers move as new days arrive; the Model page
 always shows the current report. Details, failure cases and caveats: [docs/MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md).
 
+### Top 10 ranking model
+
+A separate model of our own ranks every eligible share each evening by its expected next-session return against the
+market (ridge, gradient boosting and their ensemble on 66 causal features), with model choice made on past data only
+and a strict 2-year walk-forward backtest. Out of sample, **54.1%** of the picks beat the market average next session
+(43.9% for a random eligible share), **+0.36% a day** on average, which is statistically significant. Most of that
+edge is between the close and the next open, though: bought at the next open the picks returned −0.09% a day, and
+trading the list daily loses to the market after 0.40% costs per side. It is a ranking and watchlist, not a trading
+strategy. A retrained model goes live only if it beats the baselines and the current model out of sample. Details:
+[docs/RANKING_MODEL.md](docs/RANKING_MODEL.md).
+
 ## Project layout
 
 ```
 ├── core/dse_core/          Domain engines (indicators, structure, fibonacci, trading_models, scoring,
 │                           risk, portfolio, engine, features, labels) and the SQLite layer (db/)
-├── backend/app/            FastAPI app: routers/ (HTTP) and services/ (analysis, data, updater, scheduler)
+├── backend/app/            FastAPI app: routers/ (HTTP) and services/ (analysis, data, updater, scheduler,
+│                           ranking/ = the Top 10 ranking model)
 ├── model_service/          Model training, evaluation and prediction API
 ├── frontend/               Streamlit UI: app.py, pages/, charts.py, api.py
 ├── tests/                  pytest suite and a real-data fixture
@@ -224,7 +241,7 @@ always shows the current report. Details, failure cases and caveats: [docs/MODEL
 |---|---|---|
 | Scrapers for DSE and other market websites | `dse_data.csv` plus the official DSE Day End Archive (JSON), CSV/ZIP import, optional StockChartBD API | dse.com.bd is the primary source and returns clean JSON; the other sites were not needed |
 | Hourly timeframe | Engines support `H`; no hourly source yet | No verified hourly DSE data source; the UI explains when it is unavailable |
-| XGBoost / LightGBM | scikit-learn `HistGradientBoostingClassifier` | Same model family without an extra native dependency |
+| XGBoost / LightGBM | scikit-learn `HistGradientBoostingClassifier` (signals) and `HistGradientBoostingRegressor` (Top 10 ranking) | Same model family without an extra native dependency (LightGBM's wheel needs the OpenMP runtime in the image) |
 | Corporate-action adjustment | Detected from DSE's "yesterday close" reset | Cash dividends are not adjusted, because DSE does not reset the close for them |
 
 ## Limitations
@@ -241,6 +258,9 @@ always shows the current report. Details, failure cases and caveats: [docs/MODEL
   EPS are read from the announcement text with simple patterns and can be missed when DSE words them differently. The
   sentiment tag is a keyword count (EPS change for results), not a language model. DSE pages hold about two years of
   announcements per company, so older history is not available.
+- Top 10 ranking: the list is judged on the next session's close, but it is made after the close, so the first price you
+  can actually buy at is the next open, and most of the predicted move happens overnight. The backtest reports the
+  next-open result and the result after trading costs next to the close-to-close one; see [docs/RANKING_MODEL.md](docs/RANKING_MODEL.md).
 - Trading models are simple, transparent setups, not validated strategies. Transaction costs, circuit breakers and
   settlement rules are not modelled, and "Sell" means avoid or exit (no retail short selling).
 
@@ -263,6 +283,7 @@ The market tools above use only the portal's own DSE daily data. Not built yet:
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, tests, code map, CI/CD |
 | [docs/MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md) | Model method, results, failure cases |
 | [docs/AI_FUND_MANAGER.md](docs/AI_FUND_MANAGER.md) | AI fund manager: tools, checks, limits, track record and the model benchmark |
+| [docs/RANKING_MODEL.md](docs/RANKING_MODEL.md) | Top 10 ranking model: features, walk-forward backtest, upgrade rule, honest results |
 | [docs/SYSTEM_REQUIREMENTS.md](docs/SYSTEM_REQUIREMENTS.md) | Resource estimates and load test |
 | [SECURITY.md](SECURITY.md) | Security review, checklist, hardening steps and how to report a problem |
 | [ai_usage.md](ai_usage.md) | Disclosure of AI assistance |

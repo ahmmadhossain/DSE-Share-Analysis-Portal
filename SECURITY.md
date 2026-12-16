@@ -27,6 +27,7 @@ reproduce it and what an attacker could do with it. You should get an answer wit
 | 9 | Low | Static analysis | bandit: 11 × B608 (SQL built with f-strings), 4 × B310 (urlopen), 1 × B324 (SHA-1). | **Reviewed**: every f-string SQL interpolates only constant table/column names or `?` placeholders, all values are bound parameters, so no SQL injection. urlopen URLs come from operator settings. The SHA-1 is a de-duplication key (`usedforsecurity=False`). Marked `# nosec` so any new case is flagged. |
 | 10 | Info | Secrets | gitleaks over all 139 commits of the history: no secrets. No secret is needed to run the project; `.env` is git- and docker-ignored. | OK |
 | 11 | Info | Deserialization | The model is loaded with `joblib.load` (pickle) from `ARTIFACT_DIR`. Only the service's own training writes there and no endpoint accepts a model file. | OK. Never copy a `model.joblib` from an untrusted source into the artifacts volume. |
+| 11b | Info | Deserialization | The Top 10 ranking model (added after the review) is stored as a pickle in the `rank_models.artifact` column and loaded with `pickle.loads`. Only `services/ranking/service.py` writes that column; no endpoint accepts a model. Its write/trigger endpoints (`POST /api/v1/ranking/train`, `/run`) are covered by `API_KEY`, and the page's buttons by `UI_PASSWORD`. | OK. Never copy a `dse.db` from an untrusted source. |
 | 12 | Info | XSS | No `unsafe_allow_html`, `st.html` or `components.html` anywhere; news text from DSE is shown with Streamlit's escaping. | OK |
 
 ### Open items (your decision)
