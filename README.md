@@ -218,6 +218,16 @@ always shows the current report. Details, failure cases and caveats: [docs/MODEL
 - Trading models are simple, transparent setups, not validated strategies. Transaction costs, circuit breakers and
   settlement rules are not modelled, and "Sell" means avoid or exit (no retail short selling).
 
+## Future work
+
+The market tools above use only the portal's own DSE daily data. Not built yet:
+
+- Intraday (1-minute, hourly) charts and market depth: these need a licensed real-time DSE feed.
+- Company fundamentals (EPS, P/E, NAV, dividends), taken from the DSE company pages.
+- News summaries with AI, from DSE's own news archive and with a clear disclaimer.
+- A chart replay mode for practice.
+- User accounts, so that watchlists, saved screens and portfolios belong to individual users.
+
 ## Documentation
 
 | Document | Contents |
