@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import threading
 import time
@@ -10,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from dse_core.db import get_connection, init_db
 
@@ -91,7 +93,7 @@ def warm_cache(app: FastAPI) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     prepare_database()
-    app.state.model = ModelClient(settings.MODEL_URL)
+    app.state.model = ModelClient(settings.MODEL_URL, api_key=settings.API_KEY)
     app.state.source = StockChartBDClient(settings.STOCKCHARTBD_URL, settings.STOCKCHARTBD_HOURLY_BUDGET)
     app.state.dse_client_factory = lambda: DSEArchiveClient(settings.DSE_BASE_URL)
     app.state.scheduler = None
@@ -150,6 +152,20 @@ if settings.EMBED_MODEL_SERVICE:
     from model_app.main import app as model_api  # noqa: E402  (optional dependency, embedded mode only)
 
     app.mount("/_model", model_api)
+
+
+# Reachable without the key: the container health check and the API docs (they hold no data).
+OPEN_PATHS = frozenset({"/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+
+
+@app.middleware("http")
+async def require_api_key(request: Request, call_next):
+    """Opt-in access control (API_KEY). Registered before access_log, so refused requests are still logged."""
+    if settings.API_KEY and request.method != "OPTIONS" and request.url.path not in OPEN_PATHS:
+        given = request.headers.get("x-api-key", "")
+        if not hmac.compare_digest(given.encode(), settings.API_KEY.encode()):
+            return JSONResponse({"detail": "missing or wrong X-API-Key header"}, status_code=401)
+    return await call_next(request)
 
 
 @app.middleware("http")

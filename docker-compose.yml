@@ -20,6 +20,10 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DEFAULT_CAPITAL: ${DEFAULT_CAPITAL:-1000000}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-300000000}
+      MAX_UNPACKED_BYTES: ${MAX_UNPACKED_BYTES:-1000000000}
+      ALLOW_PRIVATE_IMPORT_URLS: ${ALLOW_PRIVATE_IMPORT_URLS:-false}
+      # Optional: require this key in the X-API-Key header (see SECURITY.md). Empty: open API.
+      API_KEY: ${API_KEY:-}
       TZ: Asia/Dhaka
     volumes:
       - db_data:/data
@@ -58,6 +62,8 @@ services:
       backend: {condition: service_healthy}
     environment:
       API_URL: http://backend:8000
+      API_KEY: ${API_KEY:-}            # same key as the backend
+      UI_PASSWORD: ${UI_PASSWORD:-}    # optional sign-in password for the web UI
     ports: ["${FRONTEND_PORT:-8501}:8501"]
     restart: unless-stopped
 

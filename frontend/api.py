@@ -6,6 +6,8 @@ import requests
 import streamlit as st
 
 BASE = os.getenv("API_URL", "http://backend:8000").rstrip("/")
+# Sent with every request when the backend requires it (API_KEY on the backend; see SECURITY.md).
+HEADERS = {"X-API-Key": os.environ["API_KEY"].strip()} if os.getenv("API_KEY", "").strip() else {}
 
 
 class ApiError(Exception):
@@ -14,7 +16,7 @@ class ApiError(Exception):
 
 def call(method: str, path: str, timeout: int = 120, **kwargs):
     try:
-        r = requests.request(method, BASE + path, timeout=timeout, **kwargs)
+        r = requests.request(method, BASE + path, timeout=timeout, headers=HEADERS, **kwargs)
     except requests.ConnectionError:
         raise ApiError("The backend is not reachable. Check that the services are running.")
     except requests.Timeout:

@@ -121,5 +121,21 @@ class ArchiveLimitTests(unittest.TestCase):
         self.assertTrue(out.read_text().startswith("Date,Scrip"))
 
 
+class UiPasswordTests(unittest.TestCase):
+    def test_password_check(self):
+        import sys
+
+        sys.path.insert(0, "frontend")
+        try:
+            from auth import password_ok
+        except ImportError:  # streamlit is not installed in the backend test environment
+            self.skipTest("streamlit not installed")
+        finally:
+            sys.path.remove("frontend")
+        self.assertTrue(password_ok("open sesame", "open sesame"))
+        self.assertFalse(password_ok("open", "open sesame"))
+        self.assertFalse(password_ok("", ""))  # no password configured never counts as signed in
+
+
 if __name__ == "__main__":
     unittest.main()

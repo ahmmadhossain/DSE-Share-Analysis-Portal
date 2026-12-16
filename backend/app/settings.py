@@ -8,6 +8,10 @@ MODEL_URL = os.getenv("MODEL_URL", "http://model:8001")
 # third Python process (saves ~130 MB). Needs model_service on PYTHONPATH; MODEL_URL then points at /_model.
 EMBED_MODEL_SERVICE = os.getenv("EMBED_MODEL_SERVICE", "false").lower() == "true"
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+# Optional shared secret. When set, every request except /health and the API docs must send it in the X-API-Key header
+# (the Streamlit UI and the model client do so automatically). Empty (default): the API is open, as before; keep it
+# on 127.0.0.1 or a private network then. Generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))"
+API_KEY = os.getenv("API_KEY", "").strip()
 DEFAULT_CAPITAL = float(os.getenv("DEFAULT_CAPITAL", "1000000"))
 # CSV upload (POST /data/import). The body is streamed to a temp file, so a large limit costs disk, not memory.
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(300_000_000)))  # 300 MB: the full dse_data.csv is ~90 MB
