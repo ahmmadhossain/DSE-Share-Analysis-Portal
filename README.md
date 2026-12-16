@@ -65,6 +65,7 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **Interactive chart** | Candlestick chart per share with zoom, pan, crosshair and tooltips; Daily / Weekly / Monthly; SMA, EMA and Bollinger overlays; volume, RSI and MACD panels; the engines' swing points (HH/HL/LH/LL), Fibonacci levels, stored signal history and today's signal with stop and targets; Adjusted / Unadjusted; type-to-search shares and a shareable `?symbol=` link; horizontal lines, a trendline and the toolbar's sketch tools |
 | **Stock page** | 52-week high/low and position in the range, 7-day to 1-year and YTD returns, 30-day liquidity; Adjusted / Unadjusted price toggle |
 | **News & financials** | Company announcements, results, dividends and record dates from the public DSE company pages, kept current automatically; each announcement marked on the share's price chart; the price and volume reaction to every announcement (abnormal return against the DSEX over 1/3/5/10 trading days, abnormal volume, run-up) and an event study per announcement type for one share and for the whole market; EPS, NAV, P/E, P/B and dividend yield over the years against the year-end price; a simple keyword sentiment tag, labelled as such |
+| **AI fund manager** (optional) | A language model researches the whole market through the portal's read-only tools (signals, risk plans, sectors, screener, company news and financials, your holdings) and proposes up to three shares with allocation, cited evidence and what would invalidate each idea, or says there is no good candidate today. Stop and target come from the risk engine; picks the engine does not rate Buy or Watchlist are dropped. Every recommendation is stored and measured against the prices that followed (1/5/10-day return vs DSEX, stop or target first). Spending cap per run, rate limit, daily cache. Needs an LLM API key; see [docs/AI_FUND_MANAGER.md](docs/AI_FUND_MANAGER.md) |
 | **Watchlist and portfolio tracker** | Named watchlists with the latest price, RSI and signal; a buy/sell journal with average cost and unrealised/realised profit and loss, adjusted for bonus and rights issues |
 
 ## Architecture
@@ -140,7 +141,7 @@ After CI passes on `main`, `.github/workflows/deploy.yml` can pull and rebuild o
 
 ## Configuration
 
-All settings are environment variables (see `.env.example`); no secrets are required.
+All settings are environment variables (see `.env.example`); no secrets are required. The only secret the portal can use is the optional `LLM_API_KEY` of the AI fund manager: keep it in the git-ignored `.env` only.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -159,6 +160,14 @@ All settings are environment variables (see `.env.example`); no secrets are requ
 | `DEFAULT_CAPITAL` | `1000000` | Default capital (BDT) for the portfolio planner |
 | `MAX_UPLOAD_BYTES` | `300000000` | Largest file accepted by the upload endpoint |
 | `LOG_LEVEL` | `INFO` | Log level of all services |
+| `LLM_API_KEY` | (empty: off) | Secret key of an OpenAI-compatible model provider, for the AI fund manager |
+| `LLM_BASE_URL` | (empty) | The provider's `https://.../v1` address |
+| `LLM_MODEL` | `claude-opus-5` | Model that writes the fund manager's report |
+| `LLM_RESEARCH_MODEL` | `claude-haiku-5.5` | Cheaper model for the research steps (empty: `LLM_MODEL` does everything) |
+| `LLM_FALLBACK_MODELS` | (empty) | Models tried in order when one is not allowed for the key or keeps failing |
+| `FUND_MANAGER_MAX_COST_USD` | `0.60` | Spending cap per run (also `FUND_MANAGER_MAX_STEPS`, `_MAX_TOKENS`, `_DEADLINE_S`) |
+| `FUND_MANAGER_RUNS_PER_HOUR` | `4` | Rate limit of the run endpoint |
+| `FUND_MANAGER_AUTO_RUN` | `false` | One analysis a day after the scheduled update |
 
 ## Testing and CI/CD
 
@@ -253,6 +262,7 @@ The market tools above use only the portal's own DSE daily data. Not built yet:
 | [docs/ORACLE_DEPLOY.md](docs/ORACLE_DEPLOY.md) | Production deployment on Oracle Cloud ([বাংলা](docs/ORACLE_DEPLOY_BN.md)) |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, tests, code map, CI/CD |
 | [docs/MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md) | Model method, results, failure cases |
+| [docs/AI_FUND_MANAGER.md](docs/AI_FUND_MANAGER.md) | AI fund manager: tools, checks, limits, track record and the model benchmark |
 | [docs/SYSTEM_REQUIREMENTS.md](docs/SYSTEM_REQUIREMENTS.md) | Resource estimates and load test |
 | [SECURITY.md](SECURITY.md) | Security review, checklist, hardening steps and how to report a problem |
 | [ai_usage.md](ai_usage.md) | Disclosure of AI assistance |

@@ -498,5 +498,36 @@ The company profile from its DSE page (name, sector, category, year end, face va
  "interim": {"periodEnds": {"q1": "202609"}, "rows": ["..."]}, "share_pattern": ["..."], "disclaimer": "..."}
 ```
 
+## AI fund manager
+
+Optional; needs `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` (see [AI_FUND_MANAGER.md](AI_FUND_MANAGER.md)). Running it
+costs money with the model provider, so `POST /run` is rate limited (`FUND_MANAGER_RUNS_PER_HOUR`, `429` when reached),
+allows one run at a time and reuses the day's report. Not investment advice.
+
+### GET /api/v1/fund-manager/status
+`{"configured": true, "model": "claude-opus-5", "research_model": "claude-haiku-5.5", "fallback_models": [], "provider_host": "...",
+"running": false, "data_as_of": "2026-12-15", "limits": {"max_steps": 10, "max_cost_usd": 0.6, "max_tokens": 200000, "runs_per_hour": 4},
+"auto_run": false, "last_run": {...}, "disclaimer": "..."}`
+
+### POST /api/v1/fund-manager/run
+Body `{"force": false}`. `202` with `{"status": "started", "run_id": 7}`; `{"status": "cached", "run_id": 6}` when the latest
+trading day was already analysed by the same model; `{"status": "busy"}` while a run is going; `503` when not configured.
+
+### GET /api/v1/fund-manager/runs?limit=30
+Runs newest first: `id, created_at, finished_at, as_of, trigger (user|scheduled), model, status (running|ok|no_candidate|capped|failed),
+risk_level, summary, steps, prompt_tokens, completion_tokens, cost_usd, error, symbols[]`.
+
+### GET /api/v1/fund-manager/runs/{id}
+One run with `report` (market_view, market_risk, decision, picks, no_candidate_reason, watch_next, summary, checks, disclaimer),
+`trace` (tool name, arguments, answer size) and `picks[]`, each with the engine's `entry_price`, `stop_loss`, `target`,
+`engine_action`/`engine_score`, the model's `allocation_pct`, `conviction`, `rationale`, `evidence`, `invalidation`, and
+`evaluation`: `returns` after 1/5/10 trading days (`ret_pct`, `benchmark_pct`, `excess_pct`), `outcome`
+(`target`, `stop`, `neither` within 10 days, or `pending`), `ret_to_date_pct`.
+
+### GET /api/v1/fund-manager/track-record
+`{"picks_evaluated": 6, "benchmark": "DSEX index (00DSEX)", "horizons": {"1d": {"n", "hit_rate_pct", "avg_return_pct", "avg_benchmark_pct",
+"avg_excess_pct", "beat_benchmark_pct"}, "5d": {...}, "10d": {...}}, "outcomes": {"target_first", "stop_first", "neither_in_10d", "pending",
+"target_rate_pct"}, "picks": [...], "disclaimer": "..."}`
+
 ## Model service (internal, port 8001)
 `GET /health`, `GET /model-info`, `POST /predict` with `{"features": {"rsi": 55.1, ...}}` (17 named features) returning `{"p_success", "p_stop", "base_rate", "model_version", "trusted_success", "trusted_stop"}`, `POST /train`.

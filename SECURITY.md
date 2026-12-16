@@ -73,6 +73,9 @@ Status after this review. Re-run the commands in the next section after dependen
 | CI/CD | Deploy key and host fingerprint stored as GitHub secrets | ⚠️ set `DEPLOY_HOST_FINGERPRINT` |
 | Transport | HTTPS in front of the public portal | ⚠️ your decision (see open items) |
 | Access | `UI_PASSWORD` / `API_KEY` set on the public server | ⚠️ your decision (see open items) |
+| Secrets | `LLM_API_KEY` (AI fund manager) only in the git-ignored `.env`; never logged, never in an error message or `repr`; tests use a fake model | ✅ |
+| Cost | AI fund manager: per-run cost, token, step and time caps; one run at a time; `FUND_MANAGER_RUNS_PER_HOUR` rate limit; daily cache | ✅ |
+| Prompt injection | Web text (news) cleaned, shortened and labelled untrusted; the model has read-only tools only; picks re-checked against the rule-based engine | ✅ |
 
 ## Re-running the checks
 
@@ -134,3 +137,6 @@ pull request.
 | `MAX_UPLOAD_BYTES` | 300000000 | Largest upload or download |
 | `MAX_UNPACKED_BYTES` | 1000000000 | Largest file a `.gz`/`.zip` may unpack to |
 | `BACKEND_BIND` | `127.0.0.1` | Interface the development stack publishes the API on |
+| `LLM_API_KEY` | empty (off) | Secret key of the model provider for the AI fund manager. Keep it in `.env` only; if it leaks, revoke it in the provider's dashboard |
+| `FUND_MANAGER_MAX_COST_USD` | 0.60 | Spending cap per AI fund manager run (one call may overshoot it slightly) |
+| `FUND_MANAGER_RUNS_PER_HOUR` | 4 | Rate limit of `POST /api/v1/fund-manager/run`, which spends money |

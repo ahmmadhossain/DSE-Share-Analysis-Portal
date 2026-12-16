@@ -17,6 +17,7 @@ from dse_core.db import get_connection, init_db
 
 from . import settings
 from .routers import chart as chart_routes
+from .routers import fund_manager as fund_manager_routes
 from .routers import market as market_routes
 from .routers import news as news_routes
 from .routers import price_board as price_board_routes
@@ -25,7 +26,7 @@ from .routers import sectors as sector_routes
 from .routers import stock as stock_routes
 from .routers import tracker as tracker_routes
 from .routers.api import router
-from .services import analysis, dse_csv, updater
+from .services import analysis, dse_csv, fund_manager, fund_manager_store, llm_client, updater
 from .services.dse_archive import DSEArchiveClient
 from .services.dse_company import DSECompanyClient
 from .services.ml_client import ModelClient
@@ -77,17 +78,45 @@ def seed_from_url() -> None:
         os.unlink(tmp.name)
 
 
-def warm_cache(app: FastAPI) -> None:
+def warm_cache(app: FastAPI, then_fund_manager: bool = False) -> None:
     def job():
         conn = get_connection(settings.DB_PATH)
         try:
             t0 = time.perf_counter()
             sigs, skipped = analysis.scan(conn, None, app.state.model.predict, settings.DEFAULT_CAPITAL, analysis.get_config())
             log.info("signal cache warmed: %s signals, %s skipped in %.0fs", len(sigs), len(skipped), time.perf_counter() - t0)
+            if then_fund_manager:
+                run_fund_manager(app, conn)
         finally:
             conn.close()
 
     threading.Thread(target=job, name="warm-signal-cache", daemon=True).start()
+
+
+def run_fund_manager(app: FastAPI, conn) -> None:
+    """FUND_MANAGER_AUTO_RUN: one scheduled analysis per trading day, after the update and the signal scan."""
+    out = fund_manager.start(
+        conn,
+        settings.DB_PATH,
+        app.state.llm_client,
+        app.state.model.predict,
+        settings.DEFAULT_CAPITAL,
+        fund_manager.Limits.from_settings(settings),
+        settings.FUND_MANAGER_RUNS_PER_HOUR,
+        trigger="scheduled",
+        background=False,
+    )
+    log.info("scheduled fund manager run: %s", out.get("status"))
+
+
+def make_llm_client():
+    try:
+        client = llm_client.from_settings(settings)
+    except llm_client.LLMError as exc:
+        log.error("AI fund manager disabled: %s", exc)
+        return None
+    log.info("AI fund manager %s", f"enabled ({client.model})" if client else "off (no LLM_API_KEY)")
+    return client
 
 
 @asynccontextmanager
@@ -96,13 +125,20 @@ async def lifespan(app: FastAPI):
     app.state.model = ModelClient(settings.MODEL_URL, api_key=settings.API_KEY)
     app.state.source = StockChartBDClient(settings.STOCKCHARTBD_URL, settings.STOCKCHARTBD_HOURLY_BUDGET)
     app.state.dse_client_factory = lambda: DSEArchiveClient(settings.DSE_BASE_URL)
+    app.state.llm_client = make_llm_client()
+    auto_fm = settings.FUND_MANAGER_AUTO_RUN and app.state.llm_client is not None
+    conn = get_connection(settings.DB_PATH)
+    try:
+        fund_manager_store.fail_stale_runs(conn)
+    finally:
+        conn.close()
     app.state.scheduler = None
     if settings.AUTO_UPDATE:
         app.state.scheduler = DailyUpdater(
             settings.DB_PATH,
             app.state.dse_client_factory,
             settings.AUTO_UPDATE_TIME,
-            on_success=(lambda: warm_cache(app)) if settings.WARM_SIGNAL_CACHE else None,
+            on_success=(lambda: warm_cache(app, auto_fm)) if settings.WARM_SIGNAL_CACHE or auto_fm else None,
         )
         app.state.scheduler.start()
     app.state.news_client_factory = lambda: DSECompanyClient(settings.DSE_BASE_URL, gap_s=settings.NEWS_REQUEST_GAP_S)
@@ -189,5 +225,15 @@ def health(request: Request):
 
 
 app.include_router(router)
-for feature in (chart_routes, market_routes, news_routes, sector_routes, price_board_routes, screener_routes, stock_routes, tracker_routes):
+for feature in (
+    chart_routes,
+    fund_manager_routes,
+    market_routes,
+    news_routes,
+    sector_routes,
+    price_board_routes,
+    screener_routes,
+    stock_routes,
+    tracker_routes,
+):
     app.include_router(feature.router)

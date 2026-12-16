@@ -1,0 +1,88 @@
+"""AI fund manager API: start a run, read reports, history and the agent's track record.
+
+Running the agent spends money with the configured model provider, so POST /fund-manager/run is rate limited
+(FUND_MANAGER_RUNS_PER_HOUR), allows one run at a time and reuses today's report unless force=true. Like every other
+endpoint it sits behind API_KEY when that is set."""
+
+from __future__ import annotations
+
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from dse_core.db import repository as repo
+
+from .. import settings
+from ..deps import get_conn
+from ..services import fund_manager, fund_manager_store
+
+router = APIRouter(prefix="/api/v1/fund-manager", tags=["AI fund manager"])
+
+
+class RunRequest(BaseModel):
+    force: bool = Field(False, description="Run again even if today's data was already analysed (costs another run)")
+
+
+@router.get("/status", summary="Whether the AI fund manager is configured, its limits, and the latest run")
+def fm_status(request: Request, conn=Depends(get_conn)):
+    client = getattr(request.app.state, "llm_client", None)
+    runs = fund_manager_store.list_runs(conn, 1)
+    return {
+        "configured": client is not None,
+        "model": settings.LLM_MODEL or None,
+        "research_model": settings.LLM_RESEARCH_MODEL or settings.LLM_MODEL or None,
+        "fallback_models": settings.LLM_FALLBACK_MODELS,
+        "provider_host": urlparse(settings.LLM_BASE_URL).hostname if settings.LLM_BASE_URL else None,
+        "running": fund_manager.is_running(),
+        "data_as_of": repo.last_daily_date(conn),
+        "limits": {
+            "max_steps": settings.FUND_MANAGER_MAX_STEPS,
+            "max_cost_usd": settings.FUND_MANAGER_MAX_COST_USD,
+            "max_tokens": settings.FUND_MANAGER_MAX_TOKENS,
+            "runs_per_hour": settings.FUND_MANAGER_RUNS_PER_HOUR,
+        },
+        "auto_run": settings.FUND_MANAGER_AUTO_RUN,
+        "last_run": runs[0] if runs else None,
+        "disclaimer": fund_manager.DISCLAIMER,
+    }
+
+
+@router.post("/run", status_code=202, summary="Start an analysis (background; poll /fund-manager/runs/{id})")
+def fm_run(request: Request, req: RunRequest | None = None, conn=Depends(get_conn)):
+    req = req or RunRequest()
+    client = getattr(request.app.state, "llm_client", None)
+    out = fund_manager.start(
+        conn,
+        settings.DB_PATH,
+        client,
+        request.app.state.model.predict,
+        settings.DEFAULT_CAPITAL,
+        fund_manager.Limits.from_settings(settings),
+        settings.FUND_MANAGER_RUNS_PER_HOUR,
+        trigger="user",
+        force=req.force,
+    )
+    if out["status"] == "not_configured":
+        raise HTTPException(503, out["message"])
+    if out["status"] == "rate_limited":
+        raise HTTPException(429, out["message"])
+    return out
+
+
+@router.get("/runs", summary="Past runs, newest first")
+def fm_runs(limit: int = Query(30, ge=1, le=200), conn=Depends(get_conn)):
+    return {"runs": fund_manager_store.list_runs(conn, limit)}
+
+
+@router.get("/runs/{run_id}", summary="One run: the report, the picks with how they did since, and the tool-call trace")
+def fm_run_detail(run_id: int, conn=Depends(get_conn)):
+    run = fund_manager_store.get_run(conn, run_id)
+    if run is None:
+        raise HTTPException(404, f"no run with id {run_id}")
+    return run
+
+
+@router.get("/track-record", summary="Hit rate, average return and excess return over DSEX of every recommendation")
+def fm_track_record(conn=Depends(get_conn)):
+    return fund_manager_store.track_record(conn) | {"disclaimer": fund_manager.DISCLAIMER}
