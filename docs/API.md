@@ -501,21 +501,33 @@ The company profile from its DSE page (name, sector, category, year end, face va
 ## AI fund manager
 
 Optional; needs `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` (see [AI_FUND_MANAGER.md](AI_FUND_MANAGER.md)). Running it
-costs money with the model provider, so `POST /run` is rate limited (`FUND_MANAGER_RUNS_PER_HOUR`, `429` when reached),
-allows one run at a time and reuses the day's report. Not investment advice.
+costs money with the model provider, so a report is made at most once per data day and saved: while no newer prices have
+arrived, the saved report is returned and no model call is made. `POST /run` also needs a cost confirmation, is rate
+limited (`FUND_MANAGER_RUNS_PER_HOUR`, `429` when reached) and allows one run at a time. Not investment advice.
 
 ### GET /api/v1/fund-manager/status
 `{"configured": true, "model": "claude-opus-5", "research_model": "claude-haiku-5.5", "fallback_models": [], "provider_host": "...",
 "running": false, "data_as_of": "2026-12-15", "limits": {"max_steps": 10, "max_cost_usd": 0.6, "max_tokens": 200000, "runs_per_hour": 4},
-"auto_run": false, "last_run": {...}, "disclaimer": "..."}`
+"auto_run": true, "last_run": {...}, "saved_report": {"id": 6, "as_of": "2026-12-15", "finished_at": "2026-12-15 12:40:11",
+"top10_as_of": "2026-12-15", "models_used": "claude-haiku-5.5 (6), claude-opus-5 (1)", "cost_usd": 0.17, ...}, "is_current": true,
+"new_data_since_report": false, "refresh_allowed": false, "refresh_reason": "no new market data since the saved report ...",
+"estimated_cost_usd": 0.17, "data": {"price_date": "2026-12-15", "top10_as_of": "2026-12-15", "data_key": "2026-12-15|2026-12-15"},
+"disclaimer": "..."}` (`finished_at` is UTC)
+
+### GET /api/v1/fund-manager/latest
+The saved report to show; never calls the model. `{"run": {...same as /runs/{id}...} | null, "data": {...}, "is_current",
+"new_data_since_report", "refresh_allowed", "refresh_reason", "estimated_cost_usd", "disclaimer"}`.
 
 ### POST /api/v1/fund-manager/run
-Body `{"force": false}`. `202` with `{"status": "started", "run_id": 7}`; `{"status": "cached", "run_id": 6}` when the latest
-trading day was already analysed by the same model; `{"status": "busy"}` while a run is going; `503` when not configured.
+Body `{"confirm_cost": true}` (`force` is accepted as an old name for it). `202` with one of:
+`{"status": "cached", "run_id": 6}` when the latest price date already has a saved report (any model; no model call,
+whatever the body says); `{"status": "confirm_required", "estimated_cost_usd": 0.17}` when there is new data but
+`confirm_cost` is not true; `{"status": "started", "run_id": 7}`; `{"status": "busy"}` while a run is going;
+`{"status": "no_data"}` before any prices are stored. `429` at the hourly limit, `503` when not configured.
 
 ### GET /api/v1/fund-manager/runs?limit=30
 Runs newest first: `id, created_at, finished_at, as_of, trigger (user|scheduled), model, status (running|ok|no_candidate|capped|failed),
-risk_level, summary, steps, prompt_tokens, completion_tokens, cost_usd, error, symbols[]`.
+risk_level, summary, steps, prompt_tokens, completion_tokens, cost_usd, error, data_key, top10_as_of, models_used, symbols[]`.
 
 ### GET /api/v1/fund-manager/runs/{id}
 One run with `report` (market_view, market_risk, decision, picks, no_candidate_reason, watch_next, summary, checks, disclaimer),
