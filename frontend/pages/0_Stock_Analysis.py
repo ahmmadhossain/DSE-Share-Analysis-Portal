@@ -1,8 +1,9 @@
+import lwchart
 import pandas as pd
 import streamlit as st
 from api import call, guard, tickers_with_banner
 from auth import require_login
-from charts import price_chart
+from tv_charts import price_chart
 
 require_login()
 st.title("Stock analysis")
@@ -130,7 +131,8 @@ if res["chart"] is None:
     st.warning(f"The {tf} timeframe has too little data for this share (Hourly needs a source that provides intraday bars).")
 else:
     d = res["per_timeframe"].get(tf)
-    st.plotly_chart(price_chart(res["chart"], d["fibonacci"] if d else None, plan, tf == "D"), use_container_width=True)
+    spec = price_chart(res["chart"], d["fibonacci"] if d else None, plan, tf == "D", symbol)
+    lwchart.render(spec, key="home_chart", filename=f"{symbol}_{tf}")
 
 left, right = st.columns(2)
 with left:

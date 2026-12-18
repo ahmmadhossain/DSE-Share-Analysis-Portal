@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chart</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif; }
+  #wrap { border-radius: 6px; overflow: hidden; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  #bar { display: flex; gap: 2px; align-items: center; height: 34px; padding: 0 6px; border-bottom: 1px solid var(--border);
+    font-size: 12px; user-select: none; }
+  #bar button { background: transparent; color: var(--muted); border: 0; border-radius: 4px; padding: 4px 8px; cursor: pointer;
+    font: inherit; font-weight: 600; }
+  #bar button:hover { background: var(--hover); color: var(--text); }
+  #bar button.on { color: var(--accent); background: var(--hover); }
+  #bar .sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
+  #bar .grow { flex: 1; }
+  #chart { position: relative; width: 100%; }
+  .legend { position: absolute; left: 8px; z-index: 3; pointer-events: none; font-size: 12px; line-height: 18px;
+    color: var(--text); white-space: nowrap; }
+  .legend .title { font-weight: 700; margin-right: 6px; }
+  .legend .k { color: var(--muted); margin-left: 6px; }
+  .legend .item { margin-right: 10px; }
+  .legend .info { color: var(--text); background: var(--chip); border-radius: 4px; padding: 1px 6px; margin-top: 2px;
+    display: inline-block; white-space: normal; max-width: 70vw; }
+  .up { color: #26A69A; } .down { color: #EF5350; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar"></div>
+  <div id="chart"></div>
+</div>
+<script src="lightweight-charts.standalone.production.js"></script>
+<script>
+"use strict";
+const LWC = LightweightCharts;
+const THEMES = {
+  dark: { bg: "#131722", text: "#D1D4DC", muted: "#787B86", grid: "rgba(42,46,57,0.6)", border: "#2A2E39",
+          hover: "#2A2E39", chip: "rgba(42,46,57,0.85)", accent: "#2962FF", cross: "#758696" },
+  light: { bg: "#FFFFFF", text: "#131722", muted: "#6A6D78", grid: "rgba(42,46,57,0.06)", border: "#E0E3EB",
+           hover: "#F0F3FA", chip: "rgba(240,243,250,0.92)", accent: "#2962FF", cross: "#9598A1" },
+};
+const TYPES = { candlestick: LWC.CandlestickSeries, line: LWC.LineSeries, histogram: LWC.HistogramSeries };
+const BAR_H = 35;
+
+let chart = null, spec = null, filename = "chart", lastJson = "", lastRevision = null;
+let items = [];          // [{def, api, data}]
+let legends = [];        // one legend element per pane
+let theme = load("lwc-theme", "dark"), logScale = load("lwc-log", "0") === "1";
+
+function load(k, d) { try { return localStorage.getItem(k) || d; } catch (e) { return d; } }
+function save(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* storage blocked */ } }
+
+// ---------------------------------------------------------------- Streamlit component protocol (no npm library)
+function send(type, data) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*"); }
+function setHeight() { send("streamlit:setFrameHeight", { height: document.getElementById("wrap").offsetHeight + 2 }); }
+window.addEventListener("message", (ev) => {
+  if (!ev.data || ev.data.type !== "streamlit:render") return;
+  const args = ev.data.args || {};
+  filename = args.filename || "chart";
+  const json = JSON.stringify(args.spec);
+  if (json !== lastJson) { lastJson = json; draw(args.spec); }
+  setHeight();
+});
+send("streamlit:componentReady", { apiVersion: 1 });
+new ResizeObserver(() => { if (chart) placeLegends(); }).observe(document.getElementById("chart"));
+
+// ---------------------------------------------------------------- formatting
+function fmtPrice(v) {
+  if (v === undefined || v === null || isNaN(v)) return "–";
+  const a = Math.abs(v);
+  return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: a < 1 ? 4 : 2 });
+}
+function fmtVol(v) {
+  if (v === undefined || v === null || isNaN(v)) return "–";
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v / 1e9).toFixed(2) + "B";
+  if (a >= 1e6) return (v / 1e6).toFixed(2) + "M";
+  if (a >= 1e3) return (v / 1e3).toFixed(1) + "K";
+  return String(Math.round(v));
+}
+function timeKey(t) {
+  if (typeof t === "string" || typeof t === "number") return String(t);
+  if (t && t.year) return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+  return "";
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+// ---------------------------------------------------------------- theme
+function themeOptions() {
+  const t = THEMES[theme];
+  const w = document.getElementById("wrap").style;
+  for (const k of ["bg", "text", "muted", "border", "hover", "chip", "accent"]) w.setProperty("--" + k, t[k]);
+  return {
+    layout: { background: { type: "solid", color: t.bg }, textColor: t.text, fontSize: 11,
+              panes: { separatorColor: t.border, separatorHoverColor: t.hover, enableResize: true } },
+    grid: { vertLines: { color: t.grid }, horzLines: { color: t.grid } },
+    crosshair: { mode: LWC.CrosshairMode.Normal,
+                 vertLine: { color: t.cross, labelBackgroundColor: t.hover }, horzLine: { color: t.cross, labelBackgroundColor: t.hover } },
+    rightPriceScale: { borderColor: t.border },
+    timeScale: { borderColor: t.border },
+  };
+}
+
+// ---------------------------------------------------------------- toolbar
+function toolbar() {
+  const bar = document.getElementById("bar");
+  bar.innerHTML = "";
+  const btn = (label, title, fn, on) => {
+    const b = document.createElement("button");
+    b.textContent = label; b.title = title; b.onclick = fn;
+    if (on) b.classList.add("on");
+    bar.appendChild(b); return b;
+  };
+  for (const [label, days] of spec.ranges || []) btn(label, label === "All" ? "Show every loaded bar" : "Zoom to the last " + label, () => zoom(days));
+  bar.appendChild(Object.assign(document.createElement("span"), { className: "sep" }));
+  btn("Log", "Logarithmic price scale", (e) => {
+    logScale = !logScale; save("lwc-log", logScale ? "1" : "0");
+    e.target.classList.toggle("on", logScale); applyLog();
+  }, logScale);
+  btn("Reset", "Back to the latest bars", () => defaultView());
+  bar.appendChild(Object.assign(document.createElement("span"), { className: "grow" }));
+  btn("📷", "Save the chart as a PNG image", screenshot);
+  btn(theme === "dark" ? "☀" : "☾", "Switch light / dark", (e) => {
+    theme = theme === "dark" ? "light" : "dark"; save("lwc-theme", theme);
+    e.target.textContent = theme === "dark" ? "☀" : "☾";
+    chart.applyOptions(themeOptions()); updateLegend(null);
+  });
+}
+
+function candleItem() { return items.find((i) => i.def.type === "candlestick"); }
+
+function zoom(days) {
+  const c = candleItem();
+  if (!c || !c.data.length) return;
+  if (days === null || days === undefined) { chart.timeScale().fitContent(); return; }
+  const last = c.data[c.data.length - 1].time;
+  let from;
+  if (typeof last === "number") {
+    from = days === "ytd" ? Date.UTC(new Date(last * 1000).getUTCFullYear(), 0, 1) / 1000 : last - days * 86400;
+  } else {
+    const d = new Date(last + "T00:00:00Z");
+    const f = days === "ytd" ? new Date(Date.UTC(d.getUTCFullYear(), 0, 1)) : new Date(d.getTime() - days * 86400000);
+    from = f.toISOString().slice(0, 10);
+  }
+  const first = c.data[0].time;
+  if (from <= first) { chart.timeScale().fitContent(); return; }
+  chart.timeScale().setVisibleRange({ from, to: last });
+}
+
+function defaultView() {
+  const c = candleItem();
+  const n = c ? c.data.length : 0;
+  if (n <= 200) chart.timeScale().fitContent();
+  else chart.timeScale().setVisibleLogicalRange({ from: n - 180, to: n + 4 });
+}
+
+function applyLog() {
+  try { chart.priceScale("right", 0).applyOptions({ mode: logScale ? LWC.PriceScaleMode.Logarithmic : LWC.PriceScaleMode.Normal }); }
+  catch (e) { /* older library */ }
+}
+
+function screenshot() {
+  const canvas = chart.takeScreenshot();
+  const a = document.createElement("a");
+  a.href = canvas.toDataURL("image/png");
+  a.download = filename + ".png";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+// ---------------------------------------------------------------- legend
+function paneTop(i) {
+  const panes = chart.panes ? chart.panes() : [];
+  const el = panes[i] && panes[i].getHTMLElement ? panes[i].getHTMLElement() : null;
+  if (el) {
+    const box = document.getElementById("chart").getBoundingClientRect();
+    return el.getBoundingClientRect().top - box.top;
+  }
+  let top = 0;
+  for (let k = 0; k < i; k++) top += spec.panes[k].height + 1;
+  return top;
+}
+
+function placeLegends() { legends.forEach((el, i) => { el.style.top = (paneTop(i) + 4) + "px"; }); }
+
+function valueAt(item, param) {
+  let d = param && param.seriesData ? param.seriesData.get(item.api) : undefined;
+  if (!d && !(param && param.time !== undefined)) d = item.data[item.data.length - 1];
+  return d;
+}
+
+function fmtTime(key) {
+  return /^\d+$/.test(key) ? new Date(Number(key) * 1000).toISOString().slice(0, 16).replace("T", " ") : key;
+}
+
+function updateLegend(param) {
+  if (!spec) return;
+  const parts = spec.panes.map(() => []);
+  const c = candleItem();
+  let head = "", key = "";
+  if (c) {
+    const d = valueAt(c, param);
+    head = `<span class="title">${esc(c.def.name)}</span>`;
+    if (d) {
+      key = timeKey(d.time);
+      const idx = c.index.get(key);
+      const prev = idx > 0 ? c.data[idx - 1].close : null;
+      const ch = prev ? ((d.close - prev) / prev) * 100 : null;
+      const cls = d.close >= d.open ? "up" : "down";
+      head += `<span class="k">${esc(fmtTime(key))}</span>`;
+      for (const [k, v] of [["O", d.open], ["H", d.high], ["L", d.low], ["C", d.close]]) head += `<span class="k">${k}</span> <span class="${cls}">${fmtPrice(v)}</span>`;
+      if (ch !== null) head += ` <span class="${ch >= 0 ? "up" : "down"}">${ch >= 0 ? "+" : ""}${ch.toFixed(2)}%</span>`;
+    }
+  }
+  for (const it of items) {
+    if (it === c || !it.inLegend) continue;
+    const d = valueAt(it, param);
+    const isVol = it.def.options.priceScaleId === "volume";
+    const val = d && d.value !== undefined ? (isVol ? fmtVol(d.value) : fmtPrice(d.value)) : "–";
+    const color = it.def.type === "histogram" ? (d && d.color) || THEMES[theme].muted : it.def.options.color;
+    const pane = it.def.pane || 0;
+    const label = pane > 0 && (spec.panes[pane].title || "").startsWith(it.def.name) ? "" : esc(it.def.name);
+    parts[pane].push(`<span class="item"><span style="color:${color}">${label}</span> ${val}</span>`);
+  }
+  spec.panes.forEach((p, i) => {
+    let html = i === 0 ? `<div>${head}</div><div>${parts[0].join("")}</div>`
+                       : `<div><span class="title">${esc(p.title || "")}</span>${parts[i].join("")}</div>`;
+    const info = (spec.info || {})[key];
+    if (i === 0 && info && param && param.time !== undefined) html += info.map((t) => `<div class="info">${esc(t)}</div>`).join("");
+    legends[i].innerHTML = html;
+  });
+}
+
+// ---------------------------------------------------------------- drawing
+function draw(newSpec) {
+  const keepRange = chart && lastRevision === newSpec.revision ? chart.timeScale().getVisibleLogicalRange() : null;
+  if (chart) { chart.remove(); chart = null; }
+  spec = newSpec; lastRevision = spec.revision; items = [];
+  const box = document.getElementById("chart");
+  box.innerHTML = "";
+  box.style.height = spec.height + "px";
+  legends = spec.panes.map(() => { const el = document.createElement("div"); el.className = "legend"; box.appendChild(el); return el; });
+
+  chart = LWC.createChart(box, themeOptions());
+  chart.applyOptions({  // applyOptions merges deeply, so these keep the theme's colours
+    autoSize: true,
+    localization: { priceFormatter: fmtPrice },
+    timeScale: { timeVisible: !!spec.intraday, secondsVisible: false, rightOffset: 4, minBarSpacing: 0.5 },
+    rightPriceScale: { scaleMargins: { top: 0.08, bottom: 0.08 } },
+  });
+
+  for (const def of spec.series) {
+    const opts = Object.assign({}, def.options);
+    const scale = opts.scale, inLegend = opts.legend !== false;  // our own keys, not library options
+    delete opts.scale; delete opts.legend;
+    const api = chart.addSeries(TYPES[def.type], opts, def.pane || 0);
+    if (scale) api.priceScale().applyOptions({ scaleMargins: scale });
+    api.setData(def.data);
+    for (const pl of def.priceLines || []) api.createPriceLine(pl);
+    if (def.markers && def.markers.length && LWC.createSeriesMarkers) {
+      const m = def.markers.slice().sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+      LWC.createSeriesMarkers(api, m);
+    }
+    const item = { def, api, data: def.data, inLegend };
+    if (def.type === "candlestick") item.index = new Map(def.data.map((d, i) => [timeKey(d.time), i]));
+    items.push(item);
+  }
+  const panes = chart.panes ? chart.panes() : [];
+  // Pane sizes as proportions of the chart height (setHeight is ignored until the chart has been laid out).
+  spec.panes.forEach((p, i) => { if (panes[i] && panes[i].setStretchFactor) panes[i].setStretchFactor(p.height); });
+  if (items.some((i) => i.def.options.priceScaleId === "volume")) {
+    chart.priceScale("right", 0).applyOptions({ scaleMargins: { top: 0.08, bottom: 0.22 } });  // room for the volume bars
+  }
+  applyLog();
+  toolbar();
+  if (keepRange) chart.timeScale().setVisibleLogicalRange(keepRange); else defaultView();
+  chart.subscribeCrosshairMove(updateLegend);
+  updateLegend(null);
+  requestAnimationFrame(() => { placeLegends(); setHeight(); });
+}
+</script>
+</body>
+</html>

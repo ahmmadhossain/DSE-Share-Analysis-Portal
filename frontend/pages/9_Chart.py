@@ -1,15 +1,17 @@
 from datetime import date
 
+import lwchart
 import streamlit as st
 from api import call, tickers_with_banner
 from auth import require_login
-from charts import interactive_chart
+from tv_charts import interactive_chart
 
 require_login()
 st.title("Chart")
 st.caption(
-    "Interactive candlestick chart on the stored DSE prices. Drag to pan, scroll to zoom, double-click to reset; "
-    "the crosshair and tooltip follow the mouse. Use the toolbar's line tool to sketch on the chart."
+    "Interactive candlestick chart on the stored DSE prices. Drag to pan, scroll or pinch to zoom, drag the price axis to "
+    "stretch it; the legend follows the crosshair. The chart toolbar has quick ranges, a log scale, a PNG snapshot and a "
+    "light/dark switch."
 )
 
 data = tickers_with_banner()
@@ -80,10 +82,7 @@ with st.expander("Indicator settings and drawing aids"):
     tr_p0 = t3.number_input("Price", min_value=0.0, value=0.0, key="trend_p0")
     tr_d1 = t4.date_input("To date", value=None, key="trend_d1")
     tr_p1 = t5.number_input("Price ", min_value=0.0, value=0.0, key="trend_p1")
-    st.caption(
-        "Lines sketched with the chart toolbar (line, freehand, erase) live only in the browser and are cleared when the chart "
-        "is redrawn; the lines set here stay until you change them."
-    )
+    st.caption("Lines set here are drawn on the chart and stay until you change them.")
 
 years = HISTORY[history]
 limit = 10000 if years is None else max(20, int(years * BARS_PER_YEAR[tf]))
@@ -116,7 +115,7 @@ last, prev = c["close"][-1], c["close"][-2] if len(c["close"]) > 1 else None
 eng = d.get("engine") or {}
 m = st.columns(5)
 m[0].metric(
-    f"Close ({ {'W': 'week of ', 'M': 'month of '}.get(tf, '')}{d['last_date']})",
+    f"Close ({ {'W': 'week of ', 'M': 'month of '}.get(tf, '') }{d['last_date']})",
     f"{last:,.2f}",
     f"{(last / prev - 1) * 100:+.2f}%" if prev else None,
 )
@@ -135,16 +134,7 @@ elif use_trend:
     st.info(f"Pick two dates between {d['first_date']} and {date.today()} and a price for each to draw the trendline.")
 
 show = set(avg_pick) | set(panel_pick) | set(engine_pick)
-st.plotly_chart(
-    interactive_chart(d, show, hlines, trend),
-    use_container_width=True,
-    config={
-        "scrollZoom": True,
-        "displaylogo": False,
-        "modeBarButtonsToAdd": ["drawline", "drawopenpath", "eraseshape"],
-        "toImageButtonOptions": {"filename": f"{symbol}_{tf}", "scale": 2},
-    },
-)
+lwchart.render(interactive_chart(d, show, hlines, trend), key="chart_page", filename=f"{symbol}_{tf}")
 
 notes = []
 if d["engine_note"]:
