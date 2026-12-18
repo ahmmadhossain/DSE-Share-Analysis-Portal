@@ -72,11 +72,8 @@ if is_index:
     last, market_last = info[symbol].get("last_date"), data.get("last_date")
     if last and market_last and last[:10] < market_last[:10]:
         st.warning(
-            f"{labels[symbol]}: stored values end on {last[:10]}, while shares are stored up to {market_last[:10]}. "(
-                "The daily DSE update fetches DSEX and DS30; press Refresh DSE data in the sidebar to fill the gap."
-                if symbol in ("00DSEX", "00DS30")
-                else "DSE's archive publishes only DSEX and DS30, so this index is not updated after the historical file."
-            ),
+            f"{labels[symbol]}: stored values end on {last[:10]}, while shares are stored up to {market_last[:10]}. "
+            "The daily DSE update fetches DSEX and DS30; press Refresh DSE data in the sidebar to fill the gap.",
             icon="⚠️",
         )
     st.caption("An index cannot be bought: read its signal as the direction of the market. The risk plan's share count does not apply.")
