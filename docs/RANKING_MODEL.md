@@ -41,7 +41,7 @@ in `ranking/config.py`; the choices each block made are stored with the backtest
 ### Benchmarks and metrics
 
 * **Market average**: equal-weighted next-session return of the liquid market (the training universe), and a version
-  weighted by traded value. The DSEX index is stored only up to February 2025, so it is reported for the days it covers.
+  weighted by traded value. The DSEX index is reported for the days it is stored (dse_data.csv, then the daily update).
 * **Random picks**: 1,000 strategies that pick 10 eligible shares at random every day; the p-value is the share of
   them that did at least as well.
 * Prediction rate (share of picks that beat the market average) against the random-pick level, share of picks that

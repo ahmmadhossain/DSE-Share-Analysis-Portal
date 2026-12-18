@@ -11,7 +11,13 @@ stored, and corporate-action adjustments are recorded once per (symbol, ex_date)
 Corporate actions. dse_data.csv is back-adjusted for bonus/rights issues, while the DSE archive is raw. DSE resets a
 share's "yesterday close" (ycp) on the ex-date, so when ycp differs from our stored previous close by more than
 ADJ_THRESHOLD, all earlier bars of that share are scaled by ratio = ycp / previous close. That keeps the history
-continuous, which the indicators (RSI, MACD, Fibonacci anchors) need."""
+continuous, which the indicators (RSI, MACD, Fibonacci anchors) need.
+
+Market indices. The same run also fetches the DSEX and DS30 closing values from DSE's market-summary archive and stores
+them as daily bars of 00DSEX and 00DS30, the codes dse_data.csv uses. The archive has the close and the change only, so
+open = previous close (close - change, as in dse_data.csv), high/low = the larger/smaller of the two, and volume = the
+market's total value in Taka (also as in dse_data.csv). Rows from dse_data.csv are never overwritten: a day is added
+only when it is missing; rows this updater wrote itself are refreshed on the next run."""
 
 from __future__ import annotations
 
@@ -25,7 +31,7 @@ from datetime import date, datetime, timedelta, timezone
 from dse_core.db import repository as repo
 from dse_core.instruments import classify
 
-from .dse_archive import SOURCE, DayEndRow, SourceError
+from .dse_archive import SOURCE, DayEndRow, MarketSummaryRow, SourceError
 
 log = logging.getLogger("backend.updater")
 DHAKA = timezone(timedelta(hours=6))
@@ -35,6 +41,9 @@ DEFAULT_START = date(2025, 2, 27)  # first day after dse_data.csv ends
 INACTIVE_AFTER_DAYS = 120  # a code with no trade for this long is hidden from scans
 FULL_MARKET_MIN_CODES = 100  # a day with at least this many codes counts as a complete market day
 MAX_GAP_DAYS = 15  # longer runs without a complete day (longest Eid closures are ~11 days) = missing data
+INDEX_SOURCE = "dse_index"
+INDEX_HISTORY_START = date(2024, 12, 18)  # oldest day the market-summary archive has
+INDEX_FIELDS = {"00DSEX": ("dsex", "dsex_change"), "00DS30": ("ds30", "ds30_change")}
 _lock = threading.Lock()
 _state: dict = {"running": False, "message": "idle", "last_result": None}
 
@@ -196,6 +205,74 @@ def store_rows(conn: sqlite3.Connection, rows: list[DayEndRow], adjust: bool = T
     return {"rows_written": written, "symbols": len(by_sym), "new_symbols": new_symbols, "adjustments": adjustments}
 
 
+# --------------------------------------------------------------------------- market indices (DSEX, DS30)
+def index_start(conn: sqlite3.Connection) -> date:
+    """Where the index fetch starts: a few days before the older of the two indices' last stored day."""
+    lasts = [conn.execute("SELECT MAX(datetime) FROM ohlcv WHERE symbol=? AND timeframe='D'", (sym,)).fetchone()[0] for sym in INDEX_FIELDS]
+    if any(x is None for x in lasts):
+        return INDEX_HISTORY_START
+    return max(date.fromisoformat(min(lasts)[:10]) - timedelta(days=OVERLAP_DAYS), INDEX_HISTORY_START)
+
+
+def store_index_rows(conn: sqlite3.Connection, rows: list[MarketSummaryRow]) -> dict:
+    """Merge DSEX/DS30 closes into the stored history: missing days are added, days from dse_data.csv are kept as they are,
+    and days this updater stored before are refreshed."""
+    added = updated = 0
+    for sym, (val, chg) in INDEX_FIELDS.items():
+        if not conn.execute("SELECT 1 FROM tickers WHERE symbol=?", (sym,)).fetchone():
+            m = classify(sym)
+            repo.upsert_ticker_meta(conn, sym, m["sector"], m["category"], m["asset_type"], m["name"])
+        for r in rows:
+            close, change = getattr(r, val), getattr(r, chg)
+            if not close or close <= 0:
+                continue
+            prev = round(close - change, 5) if change is not None else close
+            value = round(r.total_value_mn * 1e6) if r.total_value_mn else 0
+            bar = (
+                round(prev, 5),
+                round(max(prev, close), 5),
+                round(min(prev, close), 5),
+                round(close, 5),
+                value,
+                r.total_value_mn,
+                r.total_trade,
+            )
+            old = conn.execute("SELECT source FROM ohlcv WHERE symbol=? AND timeframe='D' AND datetime=?", (sym, r.date)).fetchone()
+            if old is None:
+                conn.execute(
+                    """INSERT INTO ohlcv (symbol, timeframe, datetime, open, high, low, close, volume, value, trades, source)
+                       VALUES (?,'D',?,?,?,?,?,?,?,?,?)""",
+                    (sym, r.date, *bar, INDEX_SOURCE),
+                )
+                added += 1
+            elif old[0] == INDEX_SOURCE:
+                conn.execute(
+                    """UPDATE ohlcv SET open=?, high=?, low=?, close=?, volume=?, value=?, trades=?, fetched_at=datetime('now')
+                       WHERE symbol=? AND timeframe='D' AND datetime=?""",
+                    (*bar, sym, r.date),
+                )
+                updated += 1
+        if added or updated:
+            conn.execute("DELETE FROM ohlcv WHERE symbol=? AND source='derived'", (sym,))  # W/M rebuilt on next analysis
+    conn.commit()
+    return {"index_rows_added": added, "index_rows_updated": updated}
+
+
+def update_indices(conn: sqlite3.Connection, client, end: date, progress=None) -> dict:
+    """Fetch and merge DSEX/DS30 up to `end`. A failure here is reported but does not fail the share update."""
+    start = index_start(conn)
+    if start > end:
+        return {"index_rows_added": 0, "index_rows_updated": 0}
+    try:
+        rows = client.market_summary(start, end, progress=progress)
+    except SourceError as exc:
+        log.warning("DSEX/DS30 not updated: %s", exc)
+        return {"index_rows_added": 0, "index_rows_updated": 0, "index_error": str(exc)}
+    out = store_index_rows(conn, rows)
+    out["index_last_date"] = rows[-1].date if rows else None
+    return out
+
+
 # --------------------------------------------------------------------------- the update use case
 def update_to_date(
     conn: sqlite3.Connection, client, end: date | None = None, start: date | None = None, actor: str = "system", progress=None
@@ -219,6 +296,9 @@ def update_to_date(
             start = coverage_start(conn) or DEFAULT_START
         if start > end:
             result = {"status": "ok", "message": "already up to date", "last_date": last, "rows_written": 0}
+            if index_start(conn) <= end:  # shares are current but the indices are behind (e.g. a database from before they were fetched)
+                result.update(update_indices(conn, client, end, progress=note))
+                refresh_activity(conn)
             _state["last_result"] = result
             return result
         run_id = conn.execute("INSERT INTO ingest_runs (kind, message) VALUES ('api', ?)", (f"dse update {start}..{end}",)).lastrowid
@@ -233,6 +313,7 @@ def update_to_date(
         rows, skipped = client.day_end(start, end, progress=note)
         note(f"storing {len(rows):,} rows")
         stored = store_rows(conn, rows)
+        indices = update_indices(conn, client, end, progress=note)  # DSEX and DS30, in the same run
         activity = refresh_activity(conn)
         new_last = repo.last_daily_date(conn)
         result = {
@@ -244,6 +325,7 @@ def update_to_date(
             "skipped_no_trade": skipped,
             "metadata_updated": meta_n,
             **stored,
+            **indices,
             **activity,
             "seconds": round(time.perf_counter() - t0, 1),
         }

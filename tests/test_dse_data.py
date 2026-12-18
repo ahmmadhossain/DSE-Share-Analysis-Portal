@@ -7,7 +7,16 @@ from pathlib import Path
 import pandas as pd
 
 from app.services import dse_csv, updater
-from app.services.dse_archive import DayEndRow, SourceError, month_windows, parse_day_end, parse_snapshot
+from app.services.dse_archive import (
+    DayEndRow,
+    DSEArchiveClient,
+    MarketSummaryRow,
+    SourceError,
+    month_windows,
+    parse_day_end,
+    parse_market_summary,
+    parse_snapshot,
+)
 from dse_core.db import get_connection, init_db
 from dse_core.db import repository as repo
 from dse_core.db.validation import Bar
@@ -77,8 +86,12 @@ def row(sym, d, c, ycp=None, v=1000):
 
 
 class FakeClient:
-    def __init__(self, rows, meta=None):
-        self.rows, self.meta, self.calls = rows, meta or {}, []
+    def __init__(self, rows, meta=None, summary=None):
+        self.rows, self.meta, self.calls, self.summary, self.summary_calls = rows, meta or {}, [], summary or [], []
+
+    def market_summary(self, start, end, progress=None):
+        self.summary_calls.append((start, end))
+        return [m for m in self.summary if start.isoformat() <= m.date <= end.isoformat()]
 
     def instrument_meta(self):
         return self.meta
@@ -161,6 +174,35 @@ class ArchiveParsingTests(unittest.TestCase):
             }
         )
         self.assertEqual(meta["GP"], {"sector": "Telecommunication", "category": "A", "board": "PUBLIC", "asset_type": "EQ"})
+
+    def test_market_summary_is_parsed_and_windowed(self):
+        # Shape copied from https://www.dse.com.bd/api/live/data-archive/market-summary on 2026-12-18 (newest first, no paging).
+        payload = {
+            "rows": [
+                {"date": "2025-03-04", "dsex": 5194.10631, "dsexChange": -26.55875, "ds30": 1889.5751, "ds30Change": -8.9439,
+                 "totalTrade": 119714, "totalValue": 3385.639, "totalVolume": 134910616, "marketCap": 6866455.618233},
+                {"date": "2025-03-03", "dsex": 5220.66506, "dsexChange": -16.18229, "ds30": 1898.519, "ds30Change": -5.16053,
+                 "totalTrade": 129594, "totalValue": 3817.491, "totalVolume": 140724269, "marketCap": 6883599.883805},
+            ]
+        }  # fmt: skip
+        rows = parse_market_summary(payload)
+        self.assertEqual([m.date for m in rows], ["2025-03-03", "2025-03-04"])  # oldest first
+        self.assertEqual(rows[0], MarketSummaryRow("2025-03-03", 5220.66506, -16.18229, 1898.519, -5.16053, 129594, 3817.491))
+        with self.assertRaises(SourceError):
+            parse_market_summary({"data": []})
+
+        client, asked = DSEArchiveClient(), []
+
+        def fake_get(path, params):
+            asked.append((path, params))
+            stray = {"date": "2024-12-18", "dsex": 5200.0}  # what the endpoint returns for a range it has nothing for
+            return {"rows": payload["rows"] + [stray]}
+
+        client._get_json = fake_get
+        got = client.market_summary(date(2025, 1, 1), date(2025, 12, 31))
+        self.assertEqual([m.date for m in got], ["2025-03-03", "2025-03-04"])  # each day once, the stray row dropped
+        self.assertEqual(asked[0], ("/api/live/data-archive/market-summary", {"from": "2025-01-01", "to": "2025-10-27"}))
+        self.assertEqual(len(asked), 2)  # windows stay under the endpoint's 400-row cap
 
     def test_month_windows_cover_range(self):
         w = list(month_windows(date(2025, 2, 27), date(2025, 5, 3)))
@@ -256,6 +298,56 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(r["status"], "failed")
         self.assertEqual(self.c.execute("SELECT status FROM ingest_runs ORDER BY id DESC LIMIT 1").fetchone()[0], "failed")
         self.assertFalse(updater.status()["running"])
+
+    def test_dsex_ds30_are_merged_into_the_csv_history(self):
+        csv_bar = ("2025-02-26", 5267.88572, 5286.48606, 5253.78918, 5253.78918, 4633907000)
+        for sym in ("00DSEX", "00DS30"):  # what dse_data.csv holds for the indices
+            self.c.execute(
+                "INSERT INTO tickers (symbol, name, sector, industry) VALUES (?, ?, 'Index', 'INDEX')", (sym, f"{sym[2:]} index")
+            )
+            self.c.execute(
+                "INSERT INTO ohlcv (symbol, timeframe, datetime, open, high, low, close, volume, source) VALUES (?,'D',?,?,?,?,?,?,'dse_csv')",
+                (sym, *csv_bar),
+            )
+        summary = [
+            MarketSummaryRow("2025-02-26", 9999.0, 1.0, 9999.0, 1.0, 1, 1.0),  # overlap day: the file's row must win
+            MarketSummaryRow("2025-03-02", 5237.0, -16.79, 1903.7, -5.2, 120000, 3500.5),
+            MarketSummaryRow("2025-03-03", 5220.66506, -16.18229, 1898.519, -5.16053, 129594, 3817.491),
+        ]
+        client = FakeClient([row("GP", "2025-03-03", 332.0, ycp=344.1)], summary=summary)
+        r = updater.update_to_date(self.c, client, end=date(2025, 3, 3))
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(client.summary_calls[0][0], date(2025, 2, 21))  # same run as the shares, from the indices' last day
+        self.assertEqual((r["index_rows_added"], r["index_rows_updated"], r["index_last_date"]), (4, 0, "2025-03-03"))
+        q = "SELECT open, high, low, close, volume, source FROM ohlcv WHERE symbol=? AND timeframe='D' AND datetime=?"
+        self.assertEqual(self.c.execute(q, ("00DSEX", "2025-02-26")).fetchone()[3:], (5253.78918, 4633907000, "dse_csv"))
+        o, h, lo, c, v, src = self.c.execute(q, ("00DSEX", "2025-03-03")).fetchone()
+        self.assertAlmostEqual(o, 5220.66506 + 16.18229, places=4)  # open = previous close, as in dse_data.csv
+        self.assertEqual((h, lo, c, v, src), (o, 5220.66506, 5220.66506, 3817491000, "dse_index"))
+        self.assertEqual(self.c.execute(q, ("00DS30", "2025-03-02")).fetchone()[3], 1903.7)
+        # a re-run refreshes the updater's own rows and adds nothing twice
+        summary[2] = MarketSummaryRow("2025-03-03", 5221.0, -15.0, 1898.6, -5.0, 129594, 3817.491)
+        r2 = updater.update_to_date(self.c, client, end=date(2025, 3, 3))
+        self.assertEqual((r2["index_rows_added"], r2["index_rows_updated"]), (0, 4))
+        self.assertEqual(self.c.execute(q, ("00DSEX", "2025-03-03")).fetchone()[3], 5221.0)
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM ohlcv WHERE symbol='00DSEX' AND timeframe='D'").fetchone()[0], 3)
+
+    def test_indices_are_fetched_even_when_shares_are_current_and_their_failure_is_not_fatal(self):
+        class NoSummary(FakeClient):
+            def market_summary(self, *a, **k):
+                raise SourceError("HTTP 503")
+
+        r = updater.update_to_date(self.c, NoSummary([row("GP", "2025-03-03", 332.0, ycp=344.1)]), end=date(2025, 3, 3))
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["index_error"], "HTTP 503")
+        self.assertIsNotNone(self.c.execute("SELECT 1 FROM ohlcv WHERE symbol='GP' AND datetime='2025-03-03'").fetchone())
+        # no index stored yet: the first fetch starts where DSE's market-summary archive begins
+        client = FakeClient([], summary=[MarketSummaryRow("2025-02-20", 5300.0, 2.0, 1950.0, 1.0, 1, 1.0)])
+        r = updater.update_to_date(self.c, client, end=date(2025, 2, 20))
+        self.assertEqual(r["message"], "already up to date")
+        self.assertEqual(client.summary_calls[0][0], updater.INDEX_HISTORY_START)
+        self.assertEqual(r["index_rows_added"], 2)
+        self.assertEqual(self.c.execute("SELECT industry FROM tickers WHERE symbol='00DS30'").fetchone()[0], "INDEX")
 
     def test_status_reports_lag(self):
         st = updater.data_status(self.c)
