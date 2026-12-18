@@ -157,6 +157,15 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/chart/GP", params={"sma": 1}).status_code, 422)
         self.assertEqual(self.client.get("/api/v1/chart/NOSUCH").status_code, 404)
 
+    def test_seasonality(self):
+        b = self.client.get("/api/v1/seasonality/GP", params={"years": 3}).json()
+        self.assertEqual(b["symbol"], "GP")
+        self.assertTrue(1 <= b["years_shown"] <= 3)
+        self.assertEqual(len(b["years"][0]["cumulative_pct"]), 12)
+        self.assertEqual(len(b["month_stats"]), 12)
+        self.assertEqual(self.client.get("/api/v1/seasonality/GP", params={"years": 0}).status_code, 422)
+        self.assertEqual(self.client.get("/api/v1/seasonality/NOSUCH").status_code, 404)
+
     def test_screener_and_saved_screens(self):
         r = self.client.post("/api/v1/screener", json={"filters": {"sectors": ["Bank"]}}).json()
         self.assertEqual([x["symbol"] for x in r["rows"]], ["BRACBANK"])

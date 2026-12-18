@@ -3,6 +3,7 @@ import pandas as pd
 import streamlit as st
 from api import call, guard, tickers_with_banner
 from auth import require_login
+from seasonality import render as render_seasonality
 from tv_charts import price_chart
 
 require_login()
@@ -196,3 +197,5 @@ with right:
         hide_index=True,
         use_container_width=True,
     )
+
+render_seasonality(symbol, data.get("last_date"))

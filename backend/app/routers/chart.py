@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from dse_core.config import get_config
 
 from ..deps import get_conn, get_model
-from ..services import analysis, chart, market
+from ..services import analysis, chart, market, seasonality
 from ..services.ml_client import ModelClient
 from .api import ADJUSTED, SYMBOL
 
@@ -40,3 +40,17 @@ def symbol_chart(
         raise HTTPException(404, str(exc))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.get("/seasonality/{symbol}", summary="Price seasonality: each month's move, year by year, with the best month")
+def symbol_seasonality(
+    symbol: str = SYMBOL,
+    years: int = Query(5, ge=seasonality.MIN_YEARS, le=seasonality.MAX_YEARS, description="Most recent calendar years to compare"),
+    conn=Depends(get_conn),
+):
+    try:
+        return seasonality.seasonality(conn, symbol, years)
+    except analysis.UnknownSymbol:
+        raise HTTPException(404, f"unknown symbol {symbol}")
+    except market.NoMarketData as exc:
+        raise HTTPException(404, str(exc))
