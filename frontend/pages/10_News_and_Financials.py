@@ -6,7 +6,6 @@ from auth import require_login
 from charts import event_study_bars, fundamentals_chart
 from tv_charts import add_event_markers, interactive_chart
 
-st.set_page_config(page_title="News & Financials", page_icon="📰", layout="wide")
 require_login()
 st.title("News & Financials")
 st.caption(

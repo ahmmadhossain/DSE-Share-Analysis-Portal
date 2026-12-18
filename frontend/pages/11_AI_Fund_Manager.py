@@ -5,7 +5,6 @@ import streamlit as st
 from api import call, guard, refresh_sidebar
 from auth import require_login
 
-st.set_page_config(page_title="AI Fund Manager", page_icon="🧭", layout="wide")
 require_login()
 st.title("AI fund manager")
 st.caption(

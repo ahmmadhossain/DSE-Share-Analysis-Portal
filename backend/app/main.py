@@ -27,7 +27,7 @@ from .routers import sectors as sector_routes
 from .routers import stock as stock_routes
 from .routers import tracker as tracker_routes
 from .routers.api import router
-from .services import analysis, dse_csv, fund_manager, fund_manager_store, llm_client, updater
+from .services import analysis, data_summary, dse_csv, fund_manager, fund_manager_store, llm_client, price_board, updater
 from .services.dse_archive import DSEArchiveClient
 from .services.dse_company import DSECompanyClient
 from .services.ml_client import ModelClient
@@ -81,6 +81,30 @@ def seed_from_url() -> None:
         os.unlink(tmp.name)
 
 
+def warm_views(conn) -> None:
+    """Pre-build what every page load reads (ticker list, data status) and the price board. The board rests on the
+    market snapshot, which also keys on the latest signals, so call this after any signal scan."""
+    t0 = time.perf_counter()
+    try:
+        data_summary.warm(conn)
+        price_board.warm(conn)
+    except Exception:  # warming is an optimisation; the next request builds whatever is missing
+        log.exception("view cache warm-up failed")
+        return
+    log.info("view caches warmed in %.1fs", time.perf_counter() - t0)
+
+
+def warm_views_in_background() -> None:
+    def job():
+        conn = get_connection(settings.DB_PATH)
+        try:
+            warm_views(conn)
+        finally:
+            conn.close()
+
+    threading.Thread(target=job, name="warm-view-cache", daemon=True).start()
+
+
 def warm_cache(app: FastAPI, then_fund_manager: bool = False) -> None:
     def job():
         conn = get_connection(settings.DB_PATH)
@@ -88,6 +112,7 @@ def warm_cache(app: FastAPI, then_fund_manager: bool = False) -> None:
             t0 = time.perf_counter()
             sigs, skipped = analysis.scan(conn, None, app.state.model.predict, settings.DEFAULT_CAPITAL, analysis.get_config())
             log.info("signal cache warmed: %s signals, %s skipped in %.0fs", len(sigs), len(skipped), time.perf_counter() - t0)
+            warm_views(conn)
             if then_fund_manager:
                 run_fund_manager(app, conn)
         finally:
@@ -139,7 +164,9 @@ def after_update(app: FastAPI, auto_fm: bool) -> None:
     the day's fund manager report: after the Top 10 cycle when the ranking job runs, else after the signal scan."""
     job = getattr(app.state, "ranking_job", None)
     if settings.WARM_SIGNAL_CACHE or (auto_fm and not job):
-        warm_cache(app, auto_fm and not job)
+        warm_cache(app, auto_fm and not job)  # warms the views after the scan
+    else:
+        warm_views_in_background()
     if job:
         job.trigger()
 
@@ -175,6 +202,7 @@ async def lifespan(app: FastAPI):
             settings.DB_PATH, app.state.news_client_factory, settings.NEWS_POLL_MINUTES, settings.NEWS_REFRESH_TIME, settings.NEWS_SYMBOLS
         )
         app.state.news_scheduler.start()
+    warm_views_in_background()
     if settings.EMBED_MODEL_SERVICE:
         threading.Thread(target=bootstrap_embedded_model, name="model-bootstrap", daemon=True).start()
     yield

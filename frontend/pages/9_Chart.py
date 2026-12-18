@@ -6,7 +6,6 @@ from api import call, tickers_with_banner
 from auth import require_login
 from tv_charts import interactive_chart
 
-st.set_page_config(page_title="Chart", page_icon="🕯️", layout="wide")
 require_login()
 st.title("Chart")
 st.caption(
