@@ -12,7 +12,7 @@ st.caption(
     "(2000 onward, kept current from www.dse.com.bd). Decision support, not investment advice."
 )
 
-data = tickers_with_banner(include_indices=True)  # the market indices are listed first; DSEX is the default
+data = tickers_with_banner(include_indices=True)  # DSEX and DS30 are listed first; DSEX is the default
 if not data:
     st.stop()
 if not data["tickers"]:
