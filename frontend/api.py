@@ -78,8 +78,8 @@ def refresh_sidebar():
     return s
 
 
-def tickers_with_banner():
-    data = guard(call, "GET", "/api/v1/tickers")
+def tickers_with_banner(**params):
+    data = guard(call, "GET", "/api/v1/tickers", params=params or None)
     if data and data["synthetic_rows"]:
         st.warning(
             f"{data['synthetic_rows']:,} price rows are synthetic, not DSE prices. Re-import dse_data.csv on the Data page.", icon="⚠️"
