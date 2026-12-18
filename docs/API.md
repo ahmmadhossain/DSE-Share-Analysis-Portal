@@ -35,7 +35,7 @@ Starts a background fetch from the DSE day-end archive, from a few days before t
 {"status": "started", "message": "update started; poll GET /api/v1/data/status"}
 ```
 Returns `{"status": "busy"}` if an update is already running. The finished result appears in `/data/status` →
-`updater.last_result`: `rows_written`, `symbols`, `new_symbols`, `skipped_no_trade`, `adjustments` (bonus/rights back-adjustments),
+`updater.last_result`: `rows_written`, `symbols`, `new_symbols`, `skipped_no_trade`, `adjustments` (bonus/rights back-adjustments), `index_rows_added` / `index_rows_updated` / `index_last_date` (DSEX and DS30 from the DSE market summary; `index_error` if that part failed, which does not fail the share update),
 `last_date`, `seconds`. The same code runs daily from the backend's scheduler and from `scripts/update_dse_data.py`.
 
 ## POST /api/v1/data/import-dse-file

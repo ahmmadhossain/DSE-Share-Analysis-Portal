@@ -5,7 +5,7 @@ RANK_TRAIN_SESSIONS sessions that end PURGE_SESSIONS + 1 sessions before the blo
 Nothing from the block or later reaches that fit, so every number below is out of sample.
 
 Benchmarks: the equal-weighted and liquidity-weighted average next-session return of the liquid market (the DSEX
-index is not stored after February 2025, so it is reported only for the days it covers), and RANK_RANDOM_TRIALS random
+index is reported for the days it is stored; the daily update keeps it current from DSE's market summary), and RANK_RANDOM_TRIALS random
 portfolios of the same size drawn each day from the same eligible shares."""
 
 from __future__ import annotations
