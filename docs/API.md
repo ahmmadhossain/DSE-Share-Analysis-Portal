@@ -12,7 +12,7 @@ Liveness of the backend plus reachability of the model service (the app keeps wo
 ```
 
 ## GET /api/v1/tickers
-Query: `tradable_only` (default `true`: no indices/bonds), `include_inactive` (default `false`: only codes traded in the last 120 days). `include_indices` (default `false`) puts the stored market indices at the top of the list, DSEX (`00DSEX`) first, even when they are inactive; the home page uses it and opens on DSEX.
+Query: `tradable_only` (default `true`: no indices/bonds), `include_inactive` (default `false`: only codes traded in the last 120 days). `include_indices` (default `false`) puts the DSEX (`00DSEX`) and DS30 (`00DS30`) indices at the top of the list, in that order, even when they are inactive (DSES and DSMEX are not listed); the home page uses it and opens on DSEX.
 ```json
 {"tickers": [{"symbol": "GP", "name": null, "sector": "Telecommunication", "category": "A", "asset_type": "EQ", "is_active": 1,
               "daily_bars": 3615, "last_date": "2025-02-25"}, ...],
