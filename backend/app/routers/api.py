@@ -25,6 +25,8 @@ from ..services import adjustments, analysis, dse_csv, ingestion, updater
 from ..services.ingestion import SYMBOL_RE
 from ..services.ml_client import ModelClient, ModelServiceError
 
+LISTED_INDICES = ("00DSEX", "00DS30")  # the indices offered next to the shares, DSEX first
+
 log = logging.getLogger("backend.api")
 router = APIRouter(prefix="/api/v1")
 
@@ -45,12 +47,12 @@ class PortfolioRequest(BaseModel):
 @router.get("/tickers", tags=["data"])
 def tickers(tradable_only: bool = True, include_inactive: bool = False, include_indices: bool = False, conn=Depends(get_conn)):
     """Shares available for analysis. By default: active (traded in the last 120 days) and tradable (no indices/bonds).
-    `include_indices` puts the stored market indices (DSEX first) at the top of the list, whatever their last date."""
+    `include_indices` puts the DSEX and DS30 indices at the top of the list, whatever their last date (DSES and DSMEX are
+    left out: the portal does not track them)."""
     rows = repo.list_tickers(conn, include_inactive=include_inactive, tradable_only=tradable_only)
     if include_indices:
-        order = list(INDEX_CODES)
-        indices = [t for t in repo.list_tickers(conn, include_inactive=True) if t["symbol"] in INDEX_CODES]
-        indices.sort(key=lambda t: order.index(t["symbol"]))
+        indices = [t for t in repo.list_tickers(conn, include_inactive=True) if t["symbol"] in LISTED_INDICES]
+        indices.sort(key=lambda t: LISTED_INDICES.index(t["symbol"]))
         rows = indices + [t for t in rows if t["symbol"] not in INDEX_CODES]
     return {
         "tickers": rows,
