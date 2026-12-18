@@ -21,7 +21,7 @@ from dse_core.instruments import INDEX_CODES
 
 from .. import settings
 from ..deps import get_conn, get_model, get_source
-from ..services import adjustments, analysis, dse_csv, ingestion, updater
+from ..services import adjustments, analysis, data_summary, dse_csv, ingestion, price_board, updater
 from ..services.ingestion import SYMBOL_RE
 from ..services.ml_client import ModelClient, ModelServiceError
 
@@ -49,15 +49,15 @@ def tickers(tradable_only: bool = True, include_inactive: bool = False, include_
     """Shares available for analysis. By default: active (traded in the last 120 days) and tradable (no indices/bonds).
     `include_indices` puts the DSEX and DS30 indices at the top of the list, whatever their last date (DSES and DSMEX are
     left out: the portal does not track them)."""
-    rows = repo.list_tickers(conn, include_inactive=include_inactive, tradable_only=tradable_only)
+    rows = data_summary.list_tickers(conn, include_inactive=include_inactive, tradable_only=tradable_only)
     if include_indices:
-        indices = [t for t in repo.list_tickers(conn, include_inactive=True) if t["symbol"] in LISTED_INDICES]
+        indices = [t for t in data_summary.list_tickers(conn, include_inactive=True) if t["symbol"] in LISTED_INDICES]
         indices.sort(key=lambda t: LISTED_INDICES.index(t["symbol"]))
         rows = indices + [t for t in rows if t["symbol"] not in INDEX_CODES]
     return {
         "tickers": rows,
-        "synthetic_rows": repo.synthetic_row_count(conn),
-        "last_date": repo.last_daily_date(conn),
+        "synthetic_rows": data_summary.synthetic_row_count(conn),
+        "last_date": data_summary.last_daily_date(conn),
     }
 
 
@@ -77,6 +77,12 @@ def _run_update(db_path: str, factory, req: UpdateRequest) -> None:
         res = updater.update_to_date(conn, factory(), end=req.end_date, start=req.start_date, actor="user")
         if res.get("status") == "ok" and res.get("rows_written"):
             analysis.clear_signal_cache()
+        if res.get("status") == "ok":
+            try:  # the first page load and price board visit after an update are then instant
+                data_summary.warm(conn)
+                price_board.warm(conn)
+            except Exception:
+                log.exception("view cache warm-up failed")
     finally:
         conn.close()
 

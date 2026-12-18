@@ -68,6 +68,14 @@ def build(conn: sqlite3.Connection) -> tuple[str, pd.DataFrame]:
     return as_of, df[ROW_COLUMNS]
 
 
+def warm(conn: sqlite3.Connection) -> None:
+    """Build the board (and the market snapshot under it) now, so the first visitor after an update does not wait."""
+    try:
+        build(conn)
+    except market.NoMarketData:
+        pass
+
+
 def _breadth(df: pd.DataFrame) -> dict:
     counts = df["status"].value_counts()
     return {"all": int(len(df)), **{s: int(counts.get(s, 0)) for s in STATUSES[1:]}}
