@@ -12,17 +12,24 @@ st.caption(
     "(2000 onward, kept current from www.dse.com.bd). Decision support, not investment advice."
 )
 
-data = tickers_with_banner()
+data = tickers_with_banner(include_indices=True)  # DSEX and DS30 are listed first; DSEX is the default
 if not data:
     st.stop()
 if not data["tickers"]:
     st.info("No DSE data yet. Open the **Data** page and import dse_data.csv (the backend also does this on first start).")
     st.stop()
 
-labels = {t["symbol"]: f"{t['symbol']}  ·  {t['sector'] or 'Unknown sector'}" for t in data["tickers"]}
+DEFAULT_SYMBOLS = ("00DSEX", "GP")  # first one that is stored is selected when the page opens
+info = {t["symbol"]: t for t in data["tickers"]}
+labels = {
+    s: f"{s}  ·  {t['name']}" if t.get("asset_type") == "INDEX" and t.get("name") else f"{s}  ·  {t['sector'] or 'Unknown sector'}"
+    for s, t in info.items()
+}
 symbols = list(labels)
+default = next((symbols.index(s) for s in DEFAULT_SYMBOLS if s in info), 0)
 c1, c2, c3, c4 = st.columns([2, 2, 1, 1])
-symbol = c1.selectbox("Share", symbols, index=symbols.index("GP") if "GP" in symbols else 0, format_func=labels.get)
+symbol = c1.selectbox("Share or index", symbols, index=default, format_func=labels.get)
+is_index = info[symbol].get("asset_type") == "INDEX"
 tf = c2.radio(
     "Chart timeframe",
     ["M", "W", "D", "H"],
@@ -61,6 +68,16 @@ except Exception as exc:  # ApiError or transport failure
     st.error(str(exc))
     st.stop()
 
+if is_index:
+    last, market_last = info[symbol].get("last_date"), data.get("last_date")
+    if last and market_last and last[:10] < market_last[:10]:
+        st.warning(
+            f"{labels[symbol]}: stored prices end on {last[:10]}, while shares are stored up to {market_last[:10]}. "
+            "Index values come only from the historical file; the daily DSE update fetches shares, not indices.",
+            icon="⚠️",
+        )
+    st.caption("An index cannot be bought: read its signal as the direction of the market. The risk plan's share count does not apply.")
+
 s1, s2, s3, s4, s5, s6 = st.columns(6)
 s1.metric("Last close", f"{stats['close']:,.2f}", f"{stats['change_pct']:+.2f}%" if stats["change_pct"] is not None else None)
 s2.metric(
@@ -81,7 +98,7 @@ r = stats["returns_pct"]
 s4.metric("7 / 30 days", " / ".join(f"{r[k]:+.1f}%" if r[k] is not None else "–" for k in ("7d", "30d")))
 s5.metric("1 year / YTD", " / ".join(f"{r[k]:+.1f}%" if r[k] is not None else "–" for k in ("365d", "ytd")))
 s6.metric("Avg turnover, 30 days (BDT mn)", f"{(stats['avg_turnover_30d_bdt'] or 0) / 1e6:,.1f}")
-if st.button(f"☆ Add {symbol} to my watchlist", help="See it on the Watchlist & Portfolio page"):
+if not is_index and st.button(f"☆ Add {symbol} to my watchlist", help="See it on the Watchlist & Portfolio page"):
     if guard(call, "POST", "/api/v1/watchlist", json={"symbol": symbol}):
         st.toast(f"{symbol} added to your watchlist.")
 if stats["position_in_52w_range_pct"] is not None:
