@@ -47,6 +47,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(body["synthetic_rows"], 0)
         self.assertEqual(body["last_date"], "2025-02-26")
 
+    def test_tickers_can_list_indices_first_even_when_inactive(self):
+        with sqlite3.connect(os.environ["DB_PATH"]) as c:  # index rows stopped updating, so they are marked inactive
+            for sym, name in (("00DS30", "DS30 index"), ("00DSEX", "DSEX index")):
+                c.execute(
+                    "INSERT OR IGNORE INTO tickers (symbol, name, sector, industry, is_active) VALUES (?, ?, 'Index', 'INDEX', 0)",
+                    (sym, name),
+                )
+        default = [t["symbol"] for t in self.client.get("/api/v1/tickers").json()["tickers"]]
+        self.assertNotIn("00DSEX", default)
+        listed = [t["symbol"] for t in self.client.get("/api/v1/tickers", params={"include_indices": True}).json()["tickers"]]
+        self.assertEqual(listed[:2], ["00DSEX", "00DS30"])  # DSEX first: the home page selects it by default
+        self.assertEqual(listed[2:], default)
+
     def test_data_status_and_symbol_with_parentheses(self):
         st = self.client.get("/api/v1/data/status").json()
         self.assertEqual(st["last_date"], "2025-02-26")

@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from dse_core.config import SYMBOL_PATTERN, get_config
 from dse_core.db import get_connection
 from dse_core.db import repository as repo
+from dse_core.instruments import INDEX_CODES
 
 from .. import settings
 from ..deps import get_conn, get_model, get_source
@@ -42,10 +43,17 @@ class PortfolioRequest(BaseModel):
 
 
 @router.get("/tickers", tags=["data"])
-def tickers(tradable_only: bool = True, include_inactive: bool = False, conn=Depends(get_conn)):
-    """Shares available for analysis. By default: active (traded in the last 120 days) and tradable (no indices/bonds)."""
+def tickers(tradable_only: bool = True, include_inactive: bool = False, include_indices: bool = False, conn=Depends(get_conn)):
+    """Shares available for analysis. By default: active (traded in the last 120 days) and tradable (no indices/bonds).
+    `include_indices` puts the stored market indices (DSEX first) at the top of the list, whatever their last date."""
+    rows = repo.list_tickers(conn, include_inactive=include_inactive, tradable_only=tradable_only)
+    if include_indices:
+        order = list(INDEX_CODES)
+        indices = [t for t in repo.list_tickers(conn, include_inactive=True) if t["symbol"] in INDEX_CODES]
+        indices.sort(key=lambda t: order.index(t["symbol"]))
+        rows = indices + [t for t in rows if t["symbol"] not in INDEX_CODES]
     return {
-        "tickers": repo.list_tickers(conn, include_inactive=include_inactive, tradable_only=tradable_only),
+        "tickers": rows,
         "synthetic_rows": repo.synthetic_row_count(conn),
         "last_date": repo.last_daily_date(conn),
     }
