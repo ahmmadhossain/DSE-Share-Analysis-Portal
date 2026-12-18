@@ -11,18 +11,24 @@ Multi-timeframe technical analysis, explainable trading signals, risk plans and 
 the **Dhaka Stock Exchange (DSE)**, with an AI model that may only influence a signal after it beats its baselines
 out-of-sample.
 
-**Live app: <http://129.221.203.183:8501>** (Oracle Cloud, Singapore) · বাংলা: [README_BN.md](README_BN.md)
+**Live demo: <http://129.221.203.183:8501>** (Oracle Cloud, Singapore) · বাংলা: [README_BN.md](README_BN.md)
 
 > Decision support only, not investment advice.
+
+<!--
+  LIVE DEMO PLACEHOLDER: when the portal gets a domain name or HTTPS, replace the address above and in the
+  "Live demo" section below (and in README_BN.md). Add the demo video link there too.
+-->
 
 ---
 
 ## Contents
 
+- [Live demo and screenshots](#live-demo-and-screenshots)
 - [Why](#why)
 - [Features](#features)
 - [Architecture](#architecture)
-- [Data](#data)
+- [Data sources](#data-sources)
 - [Quick start](#quick-start)
 - [Deployment](#deployment)
 - [Configuration](#configuration)
@@ -32,6 +38,32 @@ out-of-sample.
 - [Design decisions](#design-decisions)
 - [Limitations](#limitations)
 - [Documentation](#documentation)
+
+## Live demo and screenshots
+
+| | |
+|---|---|
+| **Live portal** | <http://129.221.203.183:8501> (updated every DSE trading day at 15:30 Asia/Dhaka) |
+| **API docs** | Not public in production; run locally and open <http://localhost:8000/docs> |
+| **Demo video** | _Coming soon_ <!-- PLACEHOLDER: add the demo video link --> |
+
+> **Screenshots are coming.** The UI is being redesigned (navigation, branding and the chart), so screenshots will be
+> added once those changes are merged. Planned images, saved under `docs/images/`:
+
+<!--
+  SCREENSHOT PLACEHOLDERS: save each PNG under docs/images/ with the name below, then replace each
+  "_Screenshot coming soon_" cell with the image, for example ![Home](docs/images/home.png).
+  Recommended: 1600 px wide, light theme, a liquid share such as GP or SQURPHARMA.
+-->
+
+| Page | Screenshot | File |
+|---|---|---|
+| Home: multi-timeframe analysis of one share | _Screenshot coming soon_ | `docs/images/home.png` |
+| Chart: candlesticks with structure, Fibonacci and signals | _Screenshot coming soon_ | `docs/images/chart.png` |
+| Market overview and price board | _Screenshot coming soon_ | `docs/images/market.png` |
+| Sector heatmap | _Screenshot coming soon_ | `docs/images/sectors.png` |
+| Signals and portfolio planner | _Screenshot coming soon_ | `docs/images/signals.png` |
+| Top 10 ranking | _Screenshot coming soon_ | `docs/images/top10.png` |
 
 ## Why
 
@@ -43,6 +75,22 @@ This portal gives individual investors and trading students a transparent second
 the reasons behind it, a stop-loss, targets and a position size.
 
 ## Features
+
+**At a glance**
+
+- **Data that stays current.** 25 years of DSE history (464 codes) imported once, then every trading day fetched
+  automatically from www.dse.com.bd, including the DSEX and DS30 indices, company news and financials.
+- **Analysis engines.** Indicators, market structure, Fibonacci, three trading models, a signal score per timeframe
+  (Monthly, Weekly, Daily) and their alignment.
+- **Risk first.** Every signal comes with a structural stop-loss, targets, a position size and a risk score.
+- **Portfolio.** Ranks signals and allocates capital under position and sector caps; a tracker records real trades.
+- **Market tools.** Market overview, price board, sector heatmap, screener, interactive chart, watchlists.
+- **Explainable AI.** A calibrated model that may adjust a signal only after it beats its baselines out of sample, a
+  Top 10 ranking model with an honest backtest, and an optional LLM "fund manager" that cites its evidence.
+- **Engineering.** FastAPI + Streamlit + SQLite, Docker, tests and CI on every push, automatic deployment.
+
+<details>
+<summary><b>Full feature list</b></summary>
 
 | Area | What it does |
 |---|---|
@@ -69,15 +117,82 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **Top 10 ranking** | Our own ranking model orders every eligible share each evening by its expected next-session return against the market; the list is stored unchanged with probabilities and reasons, judged automatically on the next close, and shown with its live prediction rate, a 2-year walk-forward backtest against the market average and random picks, and every model version with the reason it was promoted or rejected ([details](docs/RANKING_MODEL.md)) |
 | **Watchlist and portfolio tracker** | Named watchlists with the latest price, RSI and signal; a buy/sell journal with average cost and unrealised/realised profit and loss, adjusted for bonus and rights issues |
 
+</details>
+
 ## Architecture
 
+### System
+
+```mermaid
+flowchart LR
+    user([Browser])
+
+    subgraph sources [Data sources]
+        csv[(dse_data.csv<br/>history 2000 to Feb 2025)]
+        dse[www.dse.com.bd<br/>Day End Archive<br/>Market Summary: DSEX, DS30<br/>company pages and news]
+        llm[LLM provider<br/>optional]
+    end
+
+    subgraph app [DSE Share Analysis Portal]
+        ui[Streamlit UI<br/>:8501]
+        api[FastAPI backend<br/>:8000]
+        sched[Scheduler<br/>15:30 daily update<br/>news polling]
+        model[Model service<br/>calibrated probabilities]
+        core[[core/dse_core<br/>engines and DB layer]]
+        db[(SQLite<br/>dse.db)]
+    end
+
+    user --> ui
+    ui -->|REST JSON| api
+    api --> core
+    model --> core
+    api -->|predict| model
+    core <--> db
+    sched --> api
+    csv -->|first start import| api
+    dse -->|daily fetch| sched
+    api -.->|AI fund manager only| llm
 ```
-                ┌──────────────────────────── Docker ─────────────────────────────┐
-  Browser ────► │  Streamlit UI :8501  ──►  FastAPI backend :8000  ──►  Model service │
-                │                               │                         │        │
-                │                               └──► SQLite (dse.db) ◄────┘        │
-                └──────────────────────────────────────────────────────────────────┘
-  core/dse_core: pure domain logic + database layer, shared by backend and model service
+
+- **Frontend (Streamlit):** analysis chart, signal scanner, portfolio planner, market tools, data import and model
+  report, with loading states and readable error messages. It talks to the backend only through its REST API.
+- **Backend (FastAPI):** a thin HTTP layer (validation, status codes, request-id logging) over a service layer. The
+  engines in `core/dse_core` are pure functions on DataFrames, shared with the model service.
+- **Model service:** serves calibrated probabilities. If it is down, untrained or not trusted, the app falls back to
+  the rule-based confidence.
+- **Scheduler:** runs inside the backend. It keeps prices, indices and company news current, then refreshes the
+  Top 10 list, warms the scan cache and (if enabled) makes the day's AI fund manager report.
+
+### Deployment modes
+
+```mermaid
+flowchart TB
+    subgraph dev [Development: docker-compose.yml]
+        d1[frontend container] --> d2[backend container] --> d3[model container]
+        d2 --> d4[(volume: dse.db)]
+    end
+    subgraph prod [Production: Dockerfile + docker-compose.oracle.yml]
+        p1[one container<br/>Streamlit on :8501<br/>backend on 127.0.0.1:8000<br/>model embedded at /_model] --> p4[(./data/dse.db on the VM disk)]
+    end
+```
+
+Production exposes only port 8501; the API stays inside the container. The model service is embedded in the backend
+there to save memory on a small VM.
+
+### One analysis, end to end
+
+```mermaid
+flowchart LR
+    a[Daily bars<br/>from SQLite] --> b[Resample to<br/>Weekly and Monthly]
+    b --> c[Indicators]
+    c --> d[Market structure]
+    d --> e[Fibonacci]
+    e --> f[Trading models]
+    f --> g[Score per<br/>timeframe]
+    g --> h[Timeframe<br/>alignment]
+    h --> i[Risk plan]
+    i --> j[AI adjustment<br/>only if trusted]
+    j --> k[Persist and<br/>return JSON]
 ```
 
 - **Frontend (Streamlit):** analysis chart, signal scanner, portfolio planner, data import and model report, with
@@ -86,13 +201,26 @@ the reasons behind it, a stop-loss, targets and a position size.
   engines are pure functions on DataFrames.
 - **Model service:** serves calibrated probabilities. If it is down, untrained or not trusted, the app falls back to
   the rule-based confidence.
-- **Two run modes:** in development each service runs in its own container (`docker-compose.yml`). In production one
-  container runs the UI and the backend with the model service embedded (`Dockerfile`, `docker-compose.oracle.yml`).
 
-**One analysis, end to end:** bars from SQLite → Weekly/Monthly → indicators → structure → Fibonacci → trading models
-→ score per timeframe → alignment → risk plan → optional AI adjustment → persisted → JSON.
+## Data sources
 
-## Data
+| Source | What it provides | How it is used | Code |
+|---|---|---|---|
+| `dse_data.csv` (historical file) | Daily OHLCV for 464 codes, 2000 to Feb 2025, including the `00DSEX` and `00DS30` index series | Imported once on first start | `services/dse_csv.py` |
+| DSE Day End Archive (`www.dse.com.bd/api/live/data-archive/day-end`) | Daily open, high, low, close, volume, value and trades for every share | Every trading day since the last stored day | `services/dse_archive.py` |
+| DSE Market Summary (`www.dse.com.bd/api/live/data-archive/market-summary`) | Daily DSEX and DS30 closing values (archive starts 18 Dec 2024) | Same daily run; fills the index history after the CSV ends | `services/dse_archive.py`, `updater.update_indices` |
+| DSE company pages and news (`www.dse.com.bd/company/{CODE}`, `www.dse.com.bd/news`) | Announcements, dividends, record dates, audited and interim financials | News feed every 30 minutes in market hours, every company daily | `services/dse_company.py` |
+| DSE snapshot (`www.dse.com.bd/api/live/snapshot`) | Sector, category and asset type per code | Refreshed during the daily update | `services/dse_archive.py` |
+| StockChartBD API (optional) | Alternative daily history | Only on request (`POST /api/v1/data/sync`); response format not verified | `services/stockchartbd.py` |
+
+The project proposal also listed stocknow.com.bd and lankabd.com. They are not used: the official DSE website already
+provides clean JSON for everything the portal needs, so a second scraper would add risk without adding data.
+
+**Daily update timeline (Asia/Dhaka):** the market closes at 14:30 → 15:30 fetch the day's prices, then DSEX and DS30
+→ adjust for bonus and rights issues → refresh the Top 10 list and the scan cache → (optional) AI fund manager report
+→ 16:30 read every company page. Company news is also polled every 30 minutes during market hours.
+
+### How the data is processed
 
 | Step | What happens | Code |
 |---|---|---|
@@ -121,7 +249,26 @@ docker compose up --build
   uploaded later on the **Data** page.
 - After the data is loaded, press **Retrain** on the **Model** page once.
 
-Running without Docker, the Makefile targets and the code map are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+**What happens on first start:** the backend imports `dse_data.csv` (1.38 M rows, about 1 minute), fetches every DSE
+trading day since the end of the file (a few minutes), and the model service trains on the data. The UI shows the
+progress in the sidebar.
+
+**Production-like single container:**
+
+```bash
+make prod        # docker compose -f docker-compose.oracle.yml up -d --build, UI on :8501
+```
+
+**Without Docker (Windows, Python 3.12):**
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip install -r requirements-dev.txt -r frontend\requirements.txt
+powershell -ExecutionPolicy Bypass -File scripts\run_local.ps1
+```
+
+**Useful commands:** `make help` lists them all; `make update` fetches new DSE days, `make status` shows how current
+the database is, `make test` and `make lint` run the checks. More in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Deployment
 
