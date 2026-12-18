@@ -3,7 +3,6 @@ import streamlit as st
 from api import call, guard, tickers_with_banner
 from auth import require_login
 
-st.set_page_config(page_title="Screener", page_icon="🔎", layout="wide")
 require_login()
 st.title("Screener")
 st.caption(

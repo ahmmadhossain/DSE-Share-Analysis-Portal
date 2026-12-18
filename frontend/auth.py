@@ -10,6 +10,7 @@ import os
 import time
 
 import streamlit as st
+from brand import NAME
 
 UI_PASSWORD = os.getenv("UI_PASSWORD", "")
 _KEY = "_dse_portal_signed_in"
@@ -23,7 +24,7 @@ def require_login() -> None:
     """Show a sign-in form and stop the page until the right password is entered (no-op without UI_PASSWORD)."""
     if not UI_PASSWORD or st.session_state.get(_KEY):
         return
-    st.title("DSE Signal Portal")
+    st.title(NAME)
     with st.form("sign-in"):
         given = st.text_input("Password", type="password")
         submitted = st.form_submit_button("Sign in")
