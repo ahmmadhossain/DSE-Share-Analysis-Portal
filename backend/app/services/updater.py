@@ -31,6 +31,7 @@ from datetime import date, datetime, timedelta, timezone
 from dse_core.db import repository as repo
 from dse_core.instruments import classify
 
+from . import data_summary
 from .dse_archive import SOURCE, DayEndRow, MarketSummaryRow, SourceError
 
 log = logging.getLogger("backend.updater")
@@ -358,31 +359,43 @@ def update_to_date(
         _lock.release()
 
 
-def data_status(conn: sqlite3.Connection) -> dict:
-    last = repo.last_daily_date(conn)
-    today = today_dhaka()
-    lag = (today - date.fromisoformat(last)).days if last else None
+def _stored_status(conn: sqlite3.Connection) -> dict:
+    """The parts of data_status read from the database (full scans of ohlcv; cached by data_summary)."""
     run = conn.execute(
         "SELECT id, kind, started_at, finished_at, status, rows_written, message FROM ingest_runs ORDER BY id DESC LIMIT 1"
     ).fetchone()
-    by_src = {r[0]: r[1] for r in conn.execute("SELECT source, COUNT(*) FROM ohlcv WHERE timeframe='D' GROUP BY source")}
     counts = conn.execute("SELECT SUM(is_active), COUNT(*) FROM tickers").fetchone()
-    first = conn.execute("SELECT MIN(datetime) FROM ohlcv WHERE timeframe='D'").fetchone()[0]
-    cov = coverage_start(conn)
+    return {
+        "first_date": conn.execute("SELECT MIN(datetime) FROM ohlcv WHERE timeframe='D'").fetchone()[0],
+        "last_date": repo.last_daily_date(conn),
+        "coverage_start": coverage_start(conn),
+        "rows_by_source": {r[0]: r[1] for r in conn.execute("SELECT source, COUNT(*) FROM ohlcv WHERE timeframe='D' GROUP BY source")},
+        "active_symbols": counts[0] or 0,
+        "total_symbols": counts[1] or 0,
+        "adjustments": conn.execute("SELECT COUNT(*) FROM price_adjustments").fetchone()[0],
+        "last_run": dict(run) if run else None,
+    }
+
+
+def data_status(conn: sqlite3.Connection) -> dict:
+    st = data_summary.cached(conn, "data_status", lambda: _stored_status(conn))
+    last, cov = st["last_date"], st["coverage_start"]
+    today = today_dhaka()
+    lag = (today - date.fromisoformat(last)).days if last else None
     gap_from = (cov + timedelta(days=OVERLAP_DAYS)).isoformat() if cov else None
     if gap_from and last and gap_from < (date.fromisoformat(last) - timedelta(days=MAX_GAP_DAYS)).isoformat():
         lag = (today - date.fromisoformat(gap_from)).days  # a hole in the middle counts as being behind
     return {
-        "first_date": first,
+        "first_date": st["first_date"],
         "last_date": last,
         "complete_until": gap_from,
         "today": today.isoformat(),
         "days_behind": lag,
         "is_current": lag is not None and lag <= 3,
-        "rows_by_source": by_src,
-        "active_symbols": counts[0] or 0,
-        "total_symbols": counts[1] or 0,
-        "adjustments": conn.execute("SELECT COUNT(*) FROM price_adjustments").fetchone()[0],
-        "last_run": dict(run) if run else None,
+        "rows_by_source": dict(st["rows_by_source"]),
+        "active_symbols": st["active_symbols"],
+        "total_symbols": st["total_symbols"],
+        "adjustments": st["adjustments"],
+        "last_run": dict(st["last_run"]) if st["last_run"] else None,
         "updater": status(),
     }

@@ -78,11 +78,29 @@ def refresh_sidebar():
     return s
 
 
+@st.cache_data(ttl=600, max_entries=16, show_spinner=False)
+def _tickers(params: tuple, data_key: tuple):
+    """The ticker list barely changes between clicks: keep it per parameter set until the stored data changes
+    (`data_key` comes from /data/status, which the sidebar fetches anyway). Errors are not cached."""
+    return call("GET", "/api/v1/tickers", params=dict(params) or None)
+
+
+def _data_key(s) -> tuple | None:
+    if not s:
+        return None
+    run = s.get("last_run") or {}
+    return (s.get("last_date"), s.get("active_symbols"), s.get("total_symbols"), s.get("adjustments"), run.get("id"), run.get("status"))
+
+
 def tickers_with_banner(**params):
-    data = guard(call, "GET", "/api/v1/tickers", params=params or None)
+    s = refresh_sidebar()
+    key = _data_key(s)
+    if key is None or s["updater"]["running"]:  # no status, or prices are being written: always ask the backend
+        data = guard(call, "GET", "/api/v1/tickers", params=params or None)
+    else:
+        data = guard(_tickers, tuple(sorted(params.items())), key)
     if data and data["synthetic_rows"]:
         st.warning(
             f"{data['synthetic_rows']:,} price rows are synthetic, not DSE prices. Re-import dse_data.csv on the Data page.", icon="⚠️"
         )
-    refresh_sidebar()
     return data

@@ -1,9 +1,35 @@
+# Light and dark themes: users switch in the ⋮ menu → Settings (default follows the device's setting).
+# Brand: deep green primary, market green for up and red for down (frontend/brand.py uses the same hues).
 [theme]
-base = "light"
-primaryColor = "#1F5C4A"
+font = "sans-serif"
+baseRadius = "medium"
+showSidebarBorder = true
+
+[theme.light]
+primaryColor = "#0F7A55"
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F3F5F4"
-textColor = "#1B2420"
+secondaryBackgroundColor = "#F2F6F4"
+textColor = "#13261E"
+borderColor = "#DCE5E0"
+greenColor = "#16A06A"
+redColor = "#D64545"
+linkColor = "#0F7A55"
+
+[theme.light.sidebar]
+backgroundColor = "#F2F6F4"
+
+[theme.dark]
+primaryColor = "#22C07F"
+backgroundColor = "#0E1513"
+secondaryBackgroundColor = "#17211D"
+textColor = "#E8EFEB"
+borderColor = "#26332E"
+greenColor = "#22C07F"
+redColor = "#F05A5A"
+linkColor = "#4FD39C"
+
+[theme.dark.sidebar]
+backgroundColor = "#121B18"
 
 [server]
 headless = true

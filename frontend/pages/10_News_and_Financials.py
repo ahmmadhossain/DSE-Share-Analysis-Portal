@@ -1,10 +1,11 @@
+import lwchart
 import pandas as pd
 import streamlit as st
 from api import ApiError, call, guard, tickers_with_banner
 from auth import require_login
-from charts import add_event_markers, event_study_bars, fundamentals_chart, interactive_chart
+from charts import event_study_bars, fundamentals_chart
+from tv_charts import add_event_markers, interactive_chart
 
-st.set_page_config(page_title="News & Financials", page_icon="📰", layout="wide")
 require_login()
 st.title("News & Financials")
 st.caption(
@@ -126,13 +127,14 @@ with tab_chart:
         default=[t for t in TYPE_LABELS if t not in ("notice", "corporate_action", "board_meeting")],
         format_func=TYPE_LABELS.get,
     )
-    fig = interactive_chart(chart, {"volume", "ema"})
-    add_event_markers(fig, chart, [e for e in ev if e["event_type"] in shown_types], TYPE_LABELS)
-    st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displaylogo": False})
+    spec = interactive_chart(chart, {"volume", "ema"})
+    add_event_markers(spec, chart, [e for e in ev if e["event_type"] in shown_types], TYPE_LABELS)
+    lwchart.render(spec, key="news_chart", filename=f"{symbol}_events")
     st.caption(
         "Markers sit above the first session that could react to each announcement (the next one when it was published after the "
-        "14:30 close). Shape = type, colour = keyword sentiment: green positive, red negative, grey neutral. Hover for the title "
-        "and the 5-day abnormal return."
+        "14:30 close). Letter = type (E earnings, D dividend, C record date, A AGM, B board meeting, R rating, P other "
+        "price-sensitive, N notice), colour = keyword sentiment: green positive, red negative, grey neutral. Move the crosshair "
+        "onto a marked candle for the titles and the 5-day abnormal return."
     )
     timeline = [e for e in ev if e["event_type"] in shown_types]
     for e in timeline[:40]:

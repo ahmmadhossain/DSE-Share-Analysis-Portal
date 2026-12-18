@@ -4,7 +4,6 @@ from api import call, guard, tickers_with_banner
 from auth import require_login
 from charts import returns_heatmap, sector_treemap
 
-st.set_page_config(page_title="Sectors", page_icon="🧭", layout="wide")
 require_login()
 st.title("Sector performance")
 st.caption("How each DSE sector moved in the last session and over longer periods, from the stored daily prices.")

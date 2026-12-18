@@ -57,7 +57,7 @@ the reasons behind it, a stop-loss, targets and a position size.
 | **Portfolio engine** | Ranks signals and allocates capital under position and sector caps, with alerts |
 | **AI layer** | Calibrated probability of success and of hitting the stop, gated by walk-forward evaluation |
 | **Persistence** | Raw OHLCV, indicators, model outputs, signals and an audit log in SQLite |
-| **UI** | Interactive charts with indicator panels and overlays, market scanner, portfolio planner, data and model pages |
+| **UI** | Branded as **DSE Insight Pro** (own logo and favicon; not affiliated with Dhaka Stock Exchange). A market dashboard home (DSEX/DS30/DSES with sparklines, breadth, top gainers and losers, sector heatmap, latest news), a DSEX/DS30 ticker strip on every page, pages grouped into Market, Analysis, My Portfolio, AI and Admin, light and dark themes with market green and red, a layout that works on phones, and an English/Bengali switch for the navigation and dashboard |
 | **Market overview** | Top gainers and losers, most traded, volume spikes, advance/decline breadth, new 52-week highs/lows and 7/30/90/365-day returns for the latest session |
 | **Price board** | Every active share's last session in one table: LTP, change and change %, open/high/low, volume, value and trades; search, sector and category (A/B/N/Z/SME) filters, a gainers/losers/unchanged/not-traded switch with counts, sortable columns, colour-coded changes, a per-sector view and optional auto-refresh |
 | **Sector performance** | Heatmap of every sector (tile size = turnover, colour = change %), breadth, and median returns by period |
@@ -148,6 +148,7 @@ All settings are environment variables (see `.env.example`); no secrets are requ
 | Variable | Default | Purpose |
 |---|---|---|
 | `FRONTEND_PORT` | `8501` | Port of the UI on the host |
+| `PORTAL_NAME` | `DSE Insight Pro` | Name shown in the browser tab and on the sign-in page |
 | `DSE_CSV_HOST_PATH` | `../dse_data.csv` | Historical file for the development stack |
 | `DSE_SEED_FILE` | `dse_data.zip` | Historical file inside `./data` for the production container |
 | `DSE_CSV_URL` | (empty) | https link to the historical file, imported when the database is empty |
@@ -225,7 +226,8 @@ strategy. A retrained model goes live only if it beats the baselines and the cur
 ├── backend/app/            FastAPI app: routers/ (HTTP) and services/ (analysis, data, updater, scheduler,
 │                           ranking/ = the Top 10 ranking model)
 ├── model_service/          Model training, evaluation and prediction API
-├── frontend/               Streamlit UI: app.py, pages/, charts.py, api.py
+├── frontend/               Streamlit UI: app.py (navigation shell), pages/, brand.py + static/ (name, logo,
+│                           CSS), i18n.py (English/Bengali), charts.py, api.py
 ├── tests/                  pytest suite and a real-data fixture
 ├── scripts/                Import / update command-line tools, Windows helpers
 ├── deploy/                 Production entrypoint and the Oracle Cloud installer

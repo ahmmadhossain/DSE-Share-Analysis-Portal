@@ -17,6 +17,8 @@ import pandas as pd
 from dse_core.db import repository as repo
 from dse_core.indicators import rsi
 
+from . import data_summary
+
 LOOKBACK_DAYS = 400  # enough for the 365-day return and the 52-week range
 RETURN_PERIODS = {"7d": 7, "30d": 30, "90d": 90, "365d": 365}
 VOLUME_AVG_BARS = 20
@@ -127,7 +129,7 @@ def _latest_signals(conn: sqlite3.Connection) -> pd.DataFrame:
 
 
 def _build_snapshot(conn: sqlite3.Connection, as_of: str) -> pd.DataFrame:
-    meta = pd.DataFrame(repo.list_tickers(conn, tradable_only=True))
+    meta = pd.DataFrame(data_summary.list_tickers(conn, tradable_only=True))
     if meta.empty:
         return pd.DataFrame(columns=ROW_COLUMNS)
     meta = meta[["symbol", "name", "sector", "category"]]

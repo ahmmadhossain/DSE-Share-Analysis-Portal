@@ -3,7 +3,6 @@ import streamlit as st
 from api import call, guard, tickers_with_banner
 from auth import require_login
 
-st.set_page_config(page_title="Price board", page_icon="📋", layout="wide")
 require_login()
 st.title("Price board")
 st.caption(
