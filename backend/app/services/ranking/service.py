@@ -59,7 +59,7 @@ def _progress(msg: str) -> None:
 
 
 def dsex_returns(conn: sqlite3.Connection, days: list[str]) -> pd.Series:
-    """Next-session DSEX return keyed by day, for the sessions the stored index covers (it ends in February 2025)."""
+    """Next-session DSEX return keyed by day, for the sessions the stored index covers (dse_data.csv plus the daily update)."""
     rows = conn.execute(
         "SELECT substr(datetime,1,10), close FROM ohlcv WHERE symbol='00DSEX' AND timeframe='D' ORDER BY datetime"
     ).fetchall()

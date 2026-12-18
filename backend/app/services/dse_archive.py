@@ -8,8 +8,12 @@ The old dsebd.org `day_end_archive.php` page that most scrapers used now answers
           "page": N, "pageSize": 500, "total": T}          (newest date first; covers roughly the last two years)
   GET /api/live/snapshot
       -> {"prices": {"cols": ["code",...,"category","board","sector","assetType"], "rows": [[...], ...]}, "market": {...}}
+  GET /api/live/data-archive/market-summary?from=YYYY-MM-DD&to=YYYY-MM-DD   ("DSE Market Summary" tab)
+      -> {"rows": [{"date","dsex","dsexChange","ds30","ds30Change","totalTrade","totalValue","totalVolume","marketCap"}, ...]}
+         one row per trading day, newest first, no paging: at most 400 rows per answer (older ones are cut off
+         silently), history from 2024-12-18 only. Closing values and absolute change only, no open/high/low.
 
-Both were verified in a browser on 2026-12-09. Days on which a share did not trade come back with
+The first two were verified in a browser on 2026-12-09, market-summary with direct requests on 2026-12-18. Days on which a share did not trade come back with
 open/high/low = 0 and volume = 0; those rows are skipped. Requests are spaced out (REQUEST_GAP_S) to stay polite."""
 
 from __future__ import annotations
@@ -40,6 +44,9 @@ SECTOR_NAMES = {
     "Ceramic": "Ceramics",
     "TBond": "Treasury Bond",
 }
+
+
+MARKET_SUMMARY_WINDOW_DAYS = 300  # about 200 trading days, well under the market-summary endpoint's 400-row cap
 
 
 class SourceError(RuntimeError):
@@ -91,6 +98,45 @@ def parse_day_end(payload: dict) -> tuple[list[DayEndRow], int, int, int]:
             DayEndRow(sym, d, o, hi_, lo_, c, v, _num(r.get("value")), int(trades) if trades is not None else None, _num(r.get("ycp")))
         )
     return out, skipped, int(payload.get("page") or 1), int(payload.get("total") or len(payload["rows"]))
+
+
+@dataclass(frozen=True)
+class MarketSummaryRow:
+    date: str
+    dsex: float | None
+    dsex_change: float | None
+    ds30: float | None
+    ds30_change: float | None
+    total_trade: int | None
+    total_value_mn: float | None
+
+
+def parse_market_summary(payload: dict) -> list[MarketSummaryRow]:
+    """Rows of the market-summary endpoint, oldest first. Raises SourceError on an unexpected shape."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
+        raise SourceError(
+            f"unexpected market-summary response (keys: {sorted(payload) if isinstance(payload, dict) else type(payload).__name__})"
+        )
+    out = []
+    for r in payload["rows"]:
+        try:
+            d = str(r["date"])[:10]
+            date.fromisoformat(d)
+        except (KeyError, ValueError, TypeError) as exc:
+            raise SourceError(f"market-summary row without date: {r}") from exc
+        trades = _num(r.get("totalTrade"))
+        out.append(
+            MarketSummaryRow(
+                d,
+                _num(r.get("dsex")),
+                _num(r.get("dsexChange")),
+                _num(r.get("ds30")),
+                _num(r.get("ds30Change")),
+                int(trades) if trades is not None else None,
+                _num(r.get("totalValue")),
+            )
+        )
+    return sorted(out, key=lambda m: m.date)
 
 
 def parse_snapshot(payload: dict) -> dict[str, dict]:
@@ -175,6 +221,20 @@ class DSEArchiveClient:
                     break
                 page += 1
         return rows, skipped
+
+    def market_summary(self, start: date, end: date, progress=None) -> list[MarketSummaryRow]:
+        """DSEX/DS30 closing values per trading day in [start, end], oldest first. Windows of MARKET_SUMMARY_WINDOW_DAYS
+        keep each answer under the endpoint's 400-row cap; a day that two windows both return is kept once."""
+        by_day: dict[str, MarketSummaryRow] = {}
+        for a, b in month_windows(start, end, days=MARKET_SUMMARY_WINDOW_DAYS):
+            if progress:
+                progress(f"DSEX/DS30 {a}..{b}")
+            for m in parse_market_summary(
+                self._get_json("/api/live/data-archive/market-summary", {"from": a.isoformat(), "to": b.isoformat()})
+            ):
+                if a.isoformat() <= m.date <= b.isoformat():  # the endpoint returns a stray old row for ranges it has no data for
+                    by_day[m.date] = m
+        return [by_day[d] for d in sorted(by_day)]
 
     def instrument_meta(self) -> dict[str, dict]:
         return parse_snapshot(self._get_json("/api/live/snapshot"))
