@@ -5,7 +5,6 @@ import streamlit as st
 from api import call, data_status, guard, refresh_sidebar
 from auth import require_login
 
-st.set_page_config(page_title="Data", page_icon="🗂️", layout="wide")
 require_login()
 st.title("Data")
 st.write(

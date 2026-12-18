@@ -122,12 +122,15 @@ def sector_treemap(sectors: list[dict], color_key: str = "avg_change_pct") -> go
                 line=dict(width=2, color="white"),
                 colorbar=dict(title="%", thickness=10),
             ),
-            texttemplate="<b>%{label}</b><br>%{color:+.2f}%",
+            text=[f"{s[color_key]:+.2f}%" if s[color_key] is not None else "–" for s in rows],
+            texttemplate="<b>%{label}</b><br>%{text}",
+            root_color="rgba(0,0,0,0)",
+            pathbar=dict(visible=False),
             customdata=[
                 [s["advancers"], s["decliners"], s["turnover_share_pct"] or 0, s["top_gainer"] or "-", s["top_loser"] or "-"] for s in rows
             ],
             hovertemplate=(
-                "<b>%{label}</b><br>Change: %{color:+.2f}%<br>Turnover: %{value:,.0f} BDT (%{customdata[2]:.1f}%)"
+                "<b>%{label}</b><br>Change: %{text}<br>Turnover: %{value:,.0f} BDT (%{customdata[2]:.1f}%)"
                 "<br>Up %{customdata[0]} · Down %{customdata[1]}<br>Top gainer %{customdata[3]} · Top loser %{customdata[4]}<extra></extra>"
             ),
         )
