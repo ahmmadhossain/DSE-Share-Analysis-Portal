@@ -3,6 +3,7 @@ import streamlit as st
 from api import call, guard, tickers_with_banner
 from auth import require_login
 from charts import price_chart
+from seasonality import render as render_seasonality
 
 st.set_page_config(page_title="DSE Signal Portal", page_icon="📈", layout="wide")
 require_login()
@@ -195,3 +196,5 @@ with right:
         hide_index=True,
         use_container_width=True,
     )
+
+render_seasonality(symbol, data.get("last_date"))

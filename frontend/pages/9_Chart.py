@@ -4,6 +4,7 @@ import streamlit as st
 from api import call, tickers_with_banner
 from auth import require_login
 from charts import interactive_chart
+from seasonality import render as render_seasonality
 
 st.set_page_config(page_title="Chart", page_icon="🕯️", layout="wide")
 require_login()
@@ -190,3 +191,5 @@ with right:
         )
         if eng["signal"]["why"]:
             st.caption("Why: " + " · ".join(eng["signal"]["why"]))
+
+render_seasonality(symbol, data.get("last_date"))
