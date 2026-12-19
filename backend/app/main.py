@@ -168,7 +168,14 @@ def make_llm_client():
     except llm_client.LLMError as exc:
         log.error("AI fund manager disabled: %s", exc)
         return None
-    log.info("AI fund manager %s", f"enabled ({client.model})" if client else "off (no LLM_API_KEY)")
+    if client is not None and client.picker is not None:  # look the most popular model up now, off the startup path
+        threading.Thread(target=client.picker.current, name="popular-model", daemon=True).start()
+    log.info(
+        "AI fund manager %s",
+        f"enabled (model {settings.LLM_MODEL}, research {settings.LLM_RESEARCH_MODEL or settings.LLM_MODEL})"
+        if client
+        else "off (no LLM_API_KEY)",
+    )
     return client
 
 
