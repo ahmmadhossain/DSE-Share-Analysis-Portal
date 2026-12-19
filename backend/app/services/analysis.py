@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -22,6 +23,8 @@ from dse_core.resample import resample_ohlcv
 from . import adjustments, data_summary
 from .persist import persist_signal, persist_timeframe
 from .result_cache import ResultCache
+
+log = logging.getLogger("backend.analysis")
 
 
 class UnknownSymbol(LookupError):
@@ -44,9 +47,11 @@ def _series(s: pd.Series) -> list:
     return [_clean(v) for v in s.tolist()]
 
 
-def ensure_derived(conn: sqlite3.Connection, symbol: str) -> None:
+def ensure_derived(conn: sqlite3.Connection, symbol: str, commit: bool = True) -> None:
     """Store Weekly/Monthly bars derived from Daily, unless a real source already supplied that timeframe.
-    Only the periods from the last stored derived bar onwards are rewritten (the latest week/month may still be open)."""
+    Only the periods from the last stored derived bar onwards are rewritten (the latest week/month may still be open).
+    commit=False leaves the rows in the caller's transaction (run_analysis keeps them and the results that reference
+    them in one transaction)."""
     d = repo.fetch_ohlcv(conn, symbol, "D")
     if len(d) == 0:
         return
@@ -68,7 +73,8 @@ def ensure_derived(conn: sqlite3.Connection, symbol: str) -> None:
                  close=excluded.close, volume=excluded.volume, fetched_at=datetime('now')""",
             [(symbol, tf, x.datetime, float(x.open), float(x.high), float(x.low), float(x.close), float(x.volume)) for x in r.itertuples()],
         )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def fetch_bars(conn: sqlite3.Connection, symbol: str, tf: str, daily: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -113,15 +119,26 @@ def run_analysis(
     cfg = cfg or get_config()
     if conn.execute("SELECT 1 FROM tickers WHERE symbol=?", (symbol,)).fetchone() is None:
         raise UnknownSymbol(symbol)
-    if persist:
-        ensure_derived(conn, symbol)  # the indicator tables reference the Weekly/Monthly rows they were computed on
-    frames = load_frames(conn, symbol)
-    result = analyze_symbol(frames, cfg, capital, predictor)  # ValueError if too little daily data
-    if persist:
+    if not persist:
+        return analyze_symbol(load_frames(conn, symbol), cfg, capital, predictor)  # ValueError if too little daily data
+    # The indicator tables reference the Weekly/Monthly rows they were computed on. Another writer (the DSE update, a
+    # price adjustment, the index update) may delete and rebuild those rows at any time, so the bars are stored, read,
+    # analysed and the results written in ONE write transaction: no other writer can change this share's bars in
+    # between (it waits, up to the busy timeout, for this one share). Readers are not blocked (WAL).
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ensure_derived(conn, symbol, commit=False)
+        frames = load_frames(conn, symbol)
+        result = analyze_symbol(frames, cfg, capital, predictor)  # ValueError if too little daily data
         for tf, res in result["results"].items():
             persist_timeframe(conn, symbol, tf, res, result["per_timeframe"][tf], cfg["weights_version"], cfg)
         persist_signal(conn, symbol, result)
         conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     return result
 
 
@@ -350,7 +367,7 @@ def _scan(
             if hit is not None and not persist:
                 signals.append(hit)
                 continue
-            sig = compact_signal(conn, sym, run_analysis(conn, sym, predictor, capital, cfg, persist))
+            sig = compact_signal(conn, sym, _analyse(conn, sym, predictor, capital, cfg, persist))
             with _CACHE_LOCK:
                 _CACHE[skey] = sig
             signals.append(sig)
@@ -358,10 +375,20 @@ def _scan(
             skipped.append({"symbol": sym, "reason": "unknown symbol"})
         except ValueError as exc:
             skipped.append({"symbol": sym, "reason": str(exc)})
-        except sqlite3.IntegrityError as exc:  # persist=True racing an import that just replaced this share's bars
-            conn.rollback()
-            skipped.append({"symbol": sym, "reason": f"not stored: {exc}"})
     return signals, skipped
+
+
+def _analyse(conn: sqlite3.Connection, sym: str, predictor, capital: float, cfg: dict, persist: bool) -> dict:
+    """run_analysis for the scan. A failure to STORE the results never drops the share from the signal list: the store
+    is tried once more, and if it still fails the signal is computed without storing it."""
+    if not persist:
+        return run_analysis(conn, sym, predictor, capital, cfg, False)
+    for attempt in (1, 2):
+        try:
+            return run_analysis(conn, sym, predictor, capital, cfg, True)
+        except sqlite3.IntegrityError as exc:
+            log.warning("signal scan: could not store %s (attempt %s): %s", sym, attempt, exc)
+    return run_analysis(conn, sym, predictor, capital, cfg, False)
 
 
 def portfolio_plan(conn: sqlite3.Connection, req: dict, predictor, cfg: dict) -> dict:
