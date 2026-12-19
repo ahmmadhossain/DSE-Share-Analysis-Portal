@@ -49,24 +49,34 @@ def _series(s: pd.Series) -> list:
 
 def ensure_derived(conn: sqlite3.Connection, symbol: str, commit: bool = True) -> None:
     """Store Weekly/Monthly bars derived from Daily, unless a real source already supplied that timeframe.
-    Only the periods from the last stored derived bar onwards are rewritten (the latest week/month may still be open).
-    commit=False leaves the rows in the caller's transaction (run_analysis keeps them and the results that reference
-    them in one transaction)."""
+
+    Normally only the periods from the last stored derived bar onwards are rewritten (the latest week/month may still be
+    open). If the stored bars before that do not match the Daily history (bars missing, or left over from an older
+    history), the whole timeframe is rebuilt, so every bar the engine analyses exists for the results to reference.
+    commit=False leaves the rows in the caller's transaction."""
     d = repo.fetch_ohlcv(conn, symbol, "D")
     if len(d) == 0:
         return
     for tf in ("W", "M"):
-        existing = conn.execute("SELECT COUNT(*) FROM ohlcv WHERE symbol=? AND timeframe=? AND source!='derived'", (symbol, tf)).fetchone()[
-            0
-        ]
-        if existing:
+        sourced = conn.execute("SELECT 1 FROM ohlcv WHERE symbol=? AND timeframe=? AND source!='derived' LIMIT 1", (symbol, tf)).fetchone()
+        if sourced:
             continue
-        last = conn.execute("SELECT MAX(datetime) FROM ohlcv WHERE symbol=? AND timeframe=? AND source='derived'", (symbol, tf)).fetchone()[
-            0
-        ]
         r = resample_ohlcv(d, tf)
-        if last:
-            r = r[r["datetime"] >= last]
+        want = set(r["datetime"].astype(str))
+        stored = {
+            row[0] for row in conn.execute("SELECT datetime FROM ohlcv WHERE symbol=? AND timeframe=? AND source='derived'", (symbol, tf))
+        }
+        last = max(stored) if stored else None
+        stale = stored - want
+        complete = not stale and {x for x in want if last and x < last} <= stored
+        if stale:  # bars of an older history; their computed rows go with them (ON DELETE CASCADE)
+            conn.executemany(
+                "DELETE FROM ohlcv WHERE symbol=? AND timeframe=? AND datetime=? AND source='derived'", [(symbol, tf, x) for x in stale]
+            )
+        if last and complete:
+            r = r[r["datetime"].astype(str) >= last]
+        elif last:
+            log.warning("rebuilding %s %s bars of %s: %s stored, %s expected", tf, "derived", symbol, len(stored), len(want))
         conn.executemany(
             """INSERT INTO ohlcv (symbol, timeframe, datetime, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,'derived')
                ON CONFLICT(symbol, timeframe, datetime) DO UPDATE SET open=excluded.open, high=excluded.high, low=excluded.low,
@@ -121,17 +131,16 @@ def run_analysis(
         raise UnknownSymbol(symbol)
     if not persist:
         return analyze_symbol(load_frames(conn, symbol), cfg, capital, predictor)  # ValueError if too little daily data
-    # The indicator tables reference the Weekly/Monthly rows they were computed on. Another writer (the DSE update, a
-    # price adjustment, the index update) may delete and rebuild those rows at any time, so the bars are stored, read,
-    # analysed and the results written in ONE write transaction: no other writer can change this share's bars in
-    # between (it waits, up to the busy timeout, for this one share). Readers are not blocked (WAL).
+    # The analysis runs first, without the write lock (it reads the bars and may ask the model service). Then the
+    # Weekly/Monthly bars the results reference are stored and the results written in ONE short write transaction, so
+    # no other writer (the DSE update, a price adjustment, the index update) can delete those bars in between. If the
+    # Daily history changed meanwhile and a referenced bar no longer exists, the write fails and the scan retries.
+    result = analyze_symbol(load_frames(conn, symbol), cfg, capital, predictor)  # ValueError if too little daily data
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
         ensure_derived(conn, symbol, commit=False)
-        frames = load_frames(conn, symbol)
-        result = analyze_symbol(frames, cfg, capital, predictor)  # ValueError if too little daily data
         for tf, res in result["results"].items():
             persist_timeframe(conn, symbol, tf, res, result["per_timeframe"][tf], cfg["weights_version"], cfg)
         persist_signal(conn, symbol, result)

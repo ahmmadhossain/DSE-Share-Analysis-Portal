@@ -27,30 +27,68 @@ def fresh_file_db():
 
 
 class ScanRaceTests(unittest.TestCase):
-    def test_no_other_writer_can_delete_the_bars_while_a_share_is_analysed(self):
+    def test_bars_deleted_during_the_analysis_are_stored_again_with_the_results(self):
+        path, c = fresh_file_db()
+        analysis.ensure_derived(c, "GP")
+        other = sqlite3.connect(path, timeout=5)
+        real = analysis.analyze_symbol
+
+        def analyse_while_the_update_rebuilds(*a, **k):  # what the DSE update does to a share whose prices changed
+            other.execute("DELETE FROM ohlcv WHERE symbol='GP' AND source='derived'")
+            other.commit()
+            return real(*a, **k)
+
+        with mock.patch.object(analysis, "analyze_symbol", side_effect=analyse_while_the_update_rebuilds):
+            analysis.run_analysis(c, "GP", None, 1e6, CFG, persist=True)
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM final_signals WHERE symbol='GP'").fetchone()[0], 1)
+        self.assertEqual(c.execute("PRAGMA foreign_key_check").fetchall(), [])
+        other.close()
+        c.close()
+
+    def test_the_store_is_one_transaction_no_other_writer_can_split(self):
         path, c = fresh_file_db()
         other = sqlite3.connect(path, timeout=0.2)
-        other.execute("PRAGMA foreign_keys = ON")
-        real = analysis.analyze_symbol
-        blocked = []
+        real, blocked = analysis.persist_signal, []
 
-        def analyse_while_another_writer_tries(*a, **k):
-            try:  # what the DSE update does to a share whose prices changed
+        def store_while_another_writer_tries(*a, **k):
+            try:
                 other.execute("DELETE FROM ohlcv WHERE symbol='GP' AND source='derived'")
                 other.commit()
             except sqlite3.OperationalError as exc:
                 blocked.append(str(exc))
             return real(*a, **k)
 
-        with mock.patch.object(analysis, "analyze_symbol", side_effect=analyse_while_another_writer_tries):
+        with mock.patch.object(analysis, "persist_signal", side_effect=store_while_another_writer_tries):
             analysis.run_analysis(c, "GP", None, 1e6, CFG, persist=True)
         self.assertEqual(len(blocked), 1)
         self.assertIn("locked", blocked[0])
+        other.close()
+        c.close()
+
+    def test_missing_weekly_and_monthly_bars_are_rebuilt(self):
+        """MAGURAPLEX, 2026-12-19: only the last 2 of ~90 Weekly bars and 1 Monthly bar were stored, and ensure_derived
+        only ever appended after the last one, so storing the results failed on every scan."""
+        path, c = fresh_file_db()
+        analysis.ensure_derived(c, "GP")
+        q = "SELECT COUNT(*) FROM ohlcv WHERE symbol='GP' AND timeframe=? AND source='derived'"
+        full = {tf: c.execute(q, (tf,)).fetchone()[0] for tf in ("W", "M")}
+        for tf, keep in (("W", 2), ("M", 1)):
+            c.execute(
+                """DELETE FROM ohlcv WHERE symbol='GP' AND timeframe=? AND source='derived' AND datetime NOT IN
+                   (SELECT datetime FROM ohlcv WHERE symbol='GP' AND timeframe=? ORDER BY datetime DESC LIMIT ?)""",
+                (tf, tf, keep),
+            )
+        c.execute(
+            "INSERT INTO ohlcv (symbol, timeframe, datetime, open, high, low, close, volume, source) "
+            "VALUES ('GP','W','1999-01-01',1,1,1,1,1,'derived')"
+        )  # a bar from an older history
+        c.commit()
+        with mock.patch.object(analysis, "persist_signal", wraps=analysis.persist_signal):
+            signals, skipped = analysis.scan(c, ["GP"], None, 1e6, CFG, persist=True)
+        self.assertEqual(([s["symbol"] for s in signals], skipped), (["GP"], []))
+        self.assertEqual({tf: c.execute(q, (tf,)).fetchone()[0] for tf in ("W", "M")}, full)
         self.assertEqual(c.execute("SELECT COUNT(*) FROM final_signals WHERE symbol='GP'").fetchone()[0], 1)
         self.assertEqual(c.execute("PRAGMA foreign_key_check").fetchall(), [])
-        other.execute("DELETE FROM ohlcv WHERE symbol='GP' AND source='derived'")  # free again once the share is done
-        other.commit()
-        other.close()
         c.close()
 
     def test_a_failed_store_never_drops_the_share_from_the_list(self):
