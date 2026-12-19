@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hmac
 import logging
 import os
@@ -19,6 +18,7 @@ from dse_core import proc_lock
 from dse_core.db import get_connection, init_db
 
 from . import http_cache, settings
+from .load_shedding import LoadShedder
 from .routers import chart as chart_routes
 from .routers import fund_manager as fund_manager_routes
 from .routers import market as market_routes
@@ -315,40 +315,12 @@ async def access_log(request: Request, call_next):
     return response
 
 
-# Load shedding, per worker process. At most MAX_CONCURRENT_REQUESTS requests run at once; up to MAX_QUEUED_REQUESTS
-# more wait, each at most QUEUE_TIMEOUT_S, and everything beyond gets 503 + Retry-After at once. Without it a burst
-# queued thousands of requests whose visitors had long given up, and the API stayed unresponsive for minutes afterwards.
-# Registered last, so it runs first: shed requests cost almost nothing.
-_SLOTS = asyncio.Semaphore(settings.MAX_CONCURRENT_REQUESTS)
-_queue = {"waiting": 0, "shed": 0}
-UNLIMITED_PATHS = frozenset({"/health"})
-
-
-def _overloaded(reason: str) -> JSONResponse:
-    _queue["shed"] += 1
-    return JSONResponse({"detail": f"server busy ({reason}); try again in a few seconds"}, status_code=503, headers={"Retry-After": "5"})
-
-
-@app.middleware("http")
-async def shed_load(request: Request, call_next):
-    if request.url.path in UNLIMITED_PATHS:
-        return await call_next(request)
-    if _SLOTS.locked():
-        if _queue["waiting"] >= settings.MAX_QUEUED_REQUESTS:
-            return _overloaded("queue full")
-        _queue["waiting"] += 1
-        try:
-            await asyncio.wait_for(_SLOTS.acquire(), timeout=settings.QUEUE_TIMEOUT_S)
-        except TimeoutError:
-            return _overloaded("queue wait too long")
-        finally:
-            _queue["waiting"] -= 1
-    else:
-        await _SLOTS.acquire()
-    try:
-        return await call_next(request)
-    finally:
-        _SLOTS.release()
+# Load shedding per worker process (app/load_shedding.py). Registered last, so it runs first: a shed request costs
+# almost nothing. /health stays exempt so the container health check never fails because the portal is busy.
+shedder = LoadShedder(
+    settings.MAX_CONCURRENT_REQUESTS, settings.MAX_QUEUED_REQUESTS, settings.QUEUE_TIMEOUT_S, exempt=frozenset({"/health"})
+)
+app.middleware("http")(shedder)
 
 
 @app.exception_handler(CacheBusy)
@@ -365,8 +337,7 @@ def health(request: Request):
         "worker": {
             "pid": os.getpid(),
             "job_leader": app.state.jobs_lock.held if hasattr(app.state, "jobs_lock") else None,
-            "waiting": _queue["waiting"],
-            "shed": _queue["shed"],
+            "requests": shedder.stats(),
             "analysis_cache": analysis.RESPONSES.stats(),
             "response_cache": http_cache.CACHE.stats(),
         },
