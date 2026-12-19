@@ -9,7 +9,14 @@ from unittest import mock
 _tmp = tempfile.mkdtemp()
 _fixture = os.path.join(os.path.dirname(__file__), "fixtures", "dse_sample.csv")
 os.environ.update(
-    {"DB_PATH": os.path.join(_tmp, "api.db"), "MODEL_URL": "http://127.0.0.1:1", "DSE_CSV_PATH": _fixture, "AUTO_UPDATE": "false"}
+    {
+        "DB_PATH": os.path.join(_tmp, "api.db"),
+        "MODEL_URL": "http://127.0.0.1:1",
+        "DSE_CSV_PATH": _fixture,
+        "AUTO_UPDATE": "false",
+        # no start-up signal scan in the background: the tests change the data under it
+        "WARM_SIGNAL_CACHE": "false",
+    }
 )
 
 try:

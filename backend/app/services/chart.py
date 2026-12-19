@@ -16,7 +16,6 @@ import numpy as np
 import pandas as pd
 
 from dse_core.config import ANALYSIS_BARS, get_config
-from dse_core.db import repository as repo
 from dse_core.indicators import bollinger, compute_indicators, ema, sma
 from dse_core.structure import find_swings
 
@@ -130,8 +129,7 @@ def chart(
     cfg = cfg or get_config()
     if conn.execute("SELECT 1 FROM tickers WHERE symbol=?", (symbol,)).fetchone() is None:
         raise analysis.UnknownSymbol(symbol)
-    analysis.ensure_derived(conn, symbol)
-    full = repo.fetch_ohlcv(conn, symbol, timeframe)
+    full = analysis.fetch_bars(conn, symbol, timeframe)  # read-only: Weekly/Monthly derived in memory if needed
     if full.empty:
         raise market.NoMarketData(f"no {timeframe} bars for {symbol}")
 

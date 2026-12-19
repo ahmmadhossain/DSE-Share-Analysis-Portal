@@ -1,0 +1,97 @@
+# Reverse proxy in front of the portal (docker-compose.oracle.yml, service "proxy"). The nginx image fills in the
+# ${...} values from the environment at start-up.
+#
+# - gzip for the page's JavaScript, CSS and JSON (Streamlit's websocket compresses itself);
+# - long browser caching of Streamlit's versioned static files, so a returning visitor downloads ~2 MB less;
+# - per-visitor limits: PROXY_RATE_PER_IP requests a second (with a burst) and PROXY_CONN_PER_IP open connections;
+# - several Streamlit processes (see the upstream block), each visitor IP pinned to one;
+# - load shedding: above PROXY_MAX_SESSIONS live sessions (websockets) new sessions are refused (the page keeps
+#   retrying on its own) instead of making every open session slow, and over-limit HTTP requests get a "busy" page.
+
+limit_req_zone  $binary_remote_addr zone=per_ip_rate:10m rate=${PROXY_RATE_PER_IP}r/s;
+limit_conn_zone $binary_remote_addr zone=per_ip_conn:10m;
+limit_conn_zone $server_name        zone=all_sessions:1m;
+limit_req_status  429;
+limit_conn_status 503;
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# The portal runs up to four Streamlit processes on 8501-8504 (UI_PROCESSES, deploy/start-all.sh). Each visitor IP
+# sticks to one, so a page's websocket and its file uploads reach the same process. Ports that are not running are
+# skipped after one refused connection (max_fails), so the list works for any UI_PROCESSES from 1 to 4.
+upstream portal {
+    hash $remote_addr consistent;
+    server ${PORTAL_HOST}:8501 max_fails=1 fail_timeout=60s;
+    server ${PORTAL_HOST}:8502 max_fails=1 fail_timeout=60s;
+    server ${PORTAL_HOST}:8503 max_fails=1 fail_timeout=60s;
+    server ${PORTAL_HOST}:8504 max_fails=1 fail_timeout=60s;
+    keepalive 32;
+}
+
+server {
+    listen 8080;
+    server_tokens off;
+    client_max_body_size 310m;           # the Data page accepts the full dse_data.csv (MAX_UPLOAD_BYTES, 300 MB)
+
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_types text/plain text/css application/javascript application/json image/svg+xml font/woff2;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_next_upstream error timeout;  # a stopped UI process: try the next one
+    proxy_connect_timeout 2s;
+
+    error_page 503 /busy.html;
+    error_page 429 /busy.html;
+    location = /busy.html {
+        root /usr/share/nginx/html;
+        internal;
+        add_header Retry-After 10 always;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # One websocket per open browser tab: this is the live session count.
+    location /_stcore/stream {
+        limit_conn all_sessions ${PROXY_MAX_SESSIONS};
+        limit_conn per_ip_conn  ${PROXY_CONN_PER_IP};
+        proxy_pass http://portal;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout  1h;
+        proxy_send_timeout  1h;
+        proxy_buffering off;
+    }
+
+    location = /_stcore/health {
+        access_log off;
+        proxy_pass http://portal;
+        proxy_set_header Connection "";
+    }
+
+    # Content-hashed bundles: safe to cache for a long time.
+    location /static/ {
+        limit_req zone=per_ip_rate burst=200 nodelay;
+        proxy_pass http://portal;
+        proxy_set_header Connection "";
+        add_header Cache-Control "public, max-age=2592000, immutable";
+    }
+
+    location / {
+        limit_req  zone=per_ip_rate burst=${PROXY_BURST_PER_IP} nodelay;
+        limit_conn per_ip_conn ${PROXY_CONN_PER_IP};
+        proxy_pass http://portal;
+        proxy_set_header Connection "";
+        proxy_read_timeout 300s;         # large uploads are imported before the page answers
+        proxy_request_buffering off;     # stream uploads instead of writing them to the proxy's disk first
+    }
+}

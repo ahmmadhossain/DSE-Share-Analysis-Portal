@@ -1,6 +1,6 @@
 import pandas as pd
 import streamlit as st
-from api import call, guard, tickers_with_banner
+from api import market_get, tickers_with_banner
 from auth import require_login
 from charts import returns_heatmap, sector_treemap
 
@@ -9,7 +9,7 @@ st.title("Sector performance")
 st.caption("How each DSE sector moved in the last session and over longer periods, from the stored daily prices.")
 tickers_with_banner()
 
-data = guard(call, "GET", "/api/v1/market/sectors", timeout=120)
+data = market_get("/api/v1/market/sectors")
 if not data:
     st.stop()
 sectors = data["sectors"]

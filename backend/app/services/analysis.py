@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -17,8 +19,9 @@ from dse_core.memory import HEAVY_JOB_LOCK, release_memory
 from dse_core.portfolio import plan as plan_portfolio
 from dse_core.resample import resample_ohlcv
 
-from . import adjustments
+from . import adjustments, data_summary
 from .persist import persist_signal, persist_timeframe
+from .result_cache import ResultCache
 
 
 class UnknownSymbol(LookupError):
@@ -68,11 +71,28 @@ def ensure_derived(conn: sqlite3.Connection, symbol: str) -> None:
     conn.commit()
 
 
+def fetch_bars(conn: sqlite3.Connection, symbol: str, tf: str, daily: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Bars for one timeframe without writing anything: Weekly/Monthly bars a real source supplied, else the same bars
+    ensure_derived would store, built in memory from Daily (a few ms). Keeps every GET request read-only."""
+    if tf not in ("W", "M"):
+        return repo.fetch_ohlcv(conn, symbol, tf)
+    sourced = conn.execute("SELECT 1 FROM ohlcv WHERE symbol=? AND timeframe=? AND source!='derived' LIMIT 1", (symbol, tf)).fetchone()
+    if sourced:
+        return repo.fetch_ohlcv(conn, symbol, tf)
+    d = repo.fetch_ohlcv(conn, symbol, "D") if daily is None else daily
+    if d.empty:
+        return d
+    out = resample_ohlcv(d, tf)
+    out["source"] = "derived"
+    return out
+
+
 def load_frames(conn: sqlite3.Connection, symbol: str) -> dict[str, pd.DataFrame]:
-    ensure_derived(conn, symbol)
+    """Every timeframe's bars for the engine, read-only (Weekly/Monthly derived in memory when no source has them)."""
+    daily = repo.fetch_ohlcv(conn, symbol, "D")
     frames = {}
     for tf in TIMEFRAMES:
-        df = repo.fetch_ohlcv(conn, symbol, tf)
+        df = daily if tf == "D" else fetch_bars(conn, symbol, tf, daily)
         if ANALYSIS_BARS.get(tf):
             df = df.tail(ANALYSIS_BARS[tf]).reset_index(drop=True)
         if len(df) >= MIN_BARS[tf]:
@@ -88,9 +108,13 @@ def run_analysis(
     cfg: dict | None = None,
     persist: bool = True,
 ) -> dict:
+    """One engine run. Request handlers pass persist=False and stay read-only, so they never wait on SQLite's single
+    writer; the computed tables are written by the background signal scan after each data update."""
     cfg = cfg or get_config()
     if conn.execute("SELECT 1 FROM tickers WHERE symbol=?", (symbol,)).fetchone() is None:
         raise UnknownSymbol(symbol)
+    if persist:
+        ensure_derived(conn, symbol)  # the indicator tables reference the Weekly/Monthly rows they were computed on
     frames = load_frames(conn, symbol)
     result = analyze_symbol(frames, cfg, capital, predictor)  # ValueError if too little daily data
     if persist:
@@ -192,57 +216,151 @@ def compact_signal(conn: sqlite3.Connection, symbol: str, result: dict) -> dict:
     }
 
 
-_CACHE: dict[tuple, tuple] = {}
+_CACHE: dict[tuple, dict] = {}  # (symbol, data_key, cfg_key, model_key) -> compact signal
 _CACHE_LOCK = threading.Lock()
+_SCANS = ResultCache(8)  # whole-market scans: (data_key, cfg_key, model_key) -> (signals, skipped)
+SCAN_WAIT_S = float(os.getenv("SCAN_WAIT_S", "20"))  # a visitor waits this long for a full-market scan, then gets 503
+RESPONSES = ResultCache(int(os.getenv("ANALYSIS_CACHE_ENTRIES", "1024")))  # shaped API answers (analysis, chart)
+
+
+CLEAR_HOOKS: list = []  # other caches of computed answers (app.http_cache) register their clear() here
 
 
 def clear_signal_cache() -> None:
     with _CACHE_LOCK:
         _CACHE.clear()
+    _SCANS.clear()
+    RESPONSES.clear()
+    for hook in CLEAR_HOOKS:
+        hook()
 
 
-def _data_key(conn: sqlite3.Connection, symbol: str) -> tuple:
-    return tuple(
-        conn.execute(
-            "SELECT MAX(datetime), COUNT(*), ROUND(SUM(close), 2) FROM ohlcv WHERE symbol=? AND timeframe='D'", (symbol,)
-        ).fetchone()
-    )
+def data_key(conn: sqlite3.Connection) -> tuple:
+    """What every computed answer depends on, in three tiny queries: the last price write (every import, sync and DSE
+    update records an ingest run), the corporate-action adjustments and the ticker metadata. Unlike a per-share
+    checksum it costs the same for one share or the whole market, and it changes in every worker process at once."""
+    run = conn.execute("SELECT id, status, finished_at, rows_written FROM ingest_runs ORDER BY id DESC LIMIT 1").fetchone()
+    adj = conn.execute("SELECT COUNT(*), MAX(detected_at) FROM price_adjustments").fetchone()
+    tick = conn.execute("SELECT COUNT(*), SUM(is_active), MAX(updated_at) FROM tickers").fetchone()
+    return (tuple(run) if run else None, tuple(adj), tuple(tick))
 
 
-def scan(conn: sqlite3.Connection, symbols: list[str] | None, predictor, capital: float, cfg: dict) -> tuple[list[dict], list[dict]]:
+def cfg_key(cfg: dict) -> str:
+    """The engine settings a signal depends on. The portfolio block (holdings, position cap, allocation) and the capital
+    only size positions, so they are left out: one scan serves every portfolio plan, whatever amount is typed in."""
+    return json.dumps({k: v for k, v in cfg.items() if k != "portfolio"}, sort_keys=True, default=str)
+
+
+def model_key(predictor) -> object:
+    """Version of the AI model behind `predictor` (a ModelClient.predict), so a retrained model gets fresh signals."""
+    version = getattr(getattr(predictor, "__self__", None), "version", None)
+    try:
+        return version() if callable(version) else None
+    except Exception:
+        return None
+
+
+def _copy(scan_result: tuple[list[dict], list[dict]]) -> tuple[list[dict], list[dict]]:
+    """Callers sort, filter and annotate the lists they get, so hand out copies of the cached ones."""
+    sigs, skipped = scan_result
+    return [dict(s) for s in sigs], [dict(s) for s in skipped]
+
+
+def scan(
+    conn: sqlite3.Connection, symbols: list[str] | None, predictor, capital: float, cfg: dict, persist: bool = False
+) -> tuple[list[dict], list[dict]]:
     """Analyse many symbols (default: every active, tradable share). Returns (signals, skipped) so one bad ticker never
-    breaks the scan. Results are cached per symbol until its daily data changes, so after the first full-market scan
-    (or the scheduler's warm-up) the scanner answers immediately."""
-    names = symbols or [t["symbol"] for t in repo.list_tickers(conn, tradable_only=True)]
-    if len(names) > 20:
-        with HEAVY_JOB_LOCK:  # wait while a model training run is using the memory
-            try:
-                return _scan(conn, names, predictor, capital, cfg)
-            finally:
-                release_memory()  # a full-market scan churns through ~400 shares' frames
-    return _scan(conn, names, predictor, capital, cfg)
+    breaks the scan.
+
+    The full-market scan (signals page, portfolio plan) is computed once per data version: by the background job after
+    each DSE update (persist=True, which also stores it in SQLite for the other worker processes), or else by the first
+    request, while concurrent requests wait for that one result. Per-share results are cached too, so a plan for a
+    hand-picked list of shares reuses them."""
+    key = (data_key(conn), cfg_key(cfg), model_key(predictor))
+    if symbols is None and not persist:
+        hit = _SCANS.get(key)
+        if hit is not None:
+            return _copy(hit)
+        return _copy(
+            _SCANS.get_or_compute(
+                key,
+                lambda: _stored_scan(conn, key) or _heavy_scan(conn, _all_symbols(conn), predictor, capital, cfg, key),
+                wait_timeout=SCAN_WAIT_S,
+            )
+        )
+    names = symbols or _all_symbols(conn)
+    result = (
+        _heavy_scan(conn, names, predictor, capital, cfg, key, persist)
+        if len(names) > 20
+        else _scan(conn, names, predictor, capital, cfg, key, persist)
+    )
+    if symbols is None:
+        _SCANS.put(key, result)
+        if persist:
+            _store_scan(conn, key, result)
+    return _copy(result)
 
 
-def _scan(conn: sqlite3.Connection, names: list[str], predictor, capital: float, cfg: dict) -> tuple[list[dict], list[dict]]:
-    cfg_key = json.dumps(cfg, sort_keys=True, default=str)
+def _all_symbols(conn: sqlite3.Connection) -> list[str]:
+    return [t["symbol"] for t in data_summary.list_tickers(conn, tradable_only=True)]  # cached, same order as repo
+
+
+def _heavy_scan(conn, names, predictor, capital, cfg, key, persist=False):
+    with HEAVY_JOB_LOCK:  # wait while a model training run is using the memory
+        try:
+            return _scan(conn, names, predictor, capital, cfg, key, persist)
+        finally:
+            release_memory()  # a full-market scan churns through ~400 shares' frames
+
+
+def _scan_id(key: tuple) -> str:
+    return hashlib.sha256(json.dumps(key, default=str).encode()).hexdigest()
+
+
+def _stored_scan(conn: sqlite3.Connection, key: tuple) -> tuple[list[dict], list[dict]] | None:
+    """The full-market scan the background job stored for this data version, if any (shared by all worker processes)."""
+    row = conn.execute("SELECT signals_json, skipped_json FROM signal_scans WHERE scan_id=?", (_scan_id(key),)).fetchone()
+    return (json.loads(row[0]), json.loads(row[1])) if row else None
+
+
+def has_stored_scan(conn: sqlite3.Connection, predictor, cfg: dict) -> bool:
+    """Whether the full-market scan for the current data version is already stored (start-up skips the warm-up then)."""
+    return _stored_scan(conn, (data_key(conn), cfg_key(cfg), model_key(predictor))) is not None
+
+
+def _store_scan(conn: sqlite3.Connection, key: tuple, result: tuple[list[dict], list[dict]]) -> None:
+    conn.execute("DELETE FROM signal_scans")  # only the newest data version is ever read
+    conn.execute(
+        "INSERT INTO signal_scans (scan_id, signals_json, skipped_json) VALUES (?, ?, ?)",
+        (_scan_id(key), json.dumps(result[0], default=str), json.dumps(result[1], default=str)),
+    )
+    conn.commit()
+
+
+def _scan(
+    conn: sqlite3.Connection, names: list[str], predictor, capital: float, cfg: dict, key: tuple, persist: bool = False
+) -> tuple[list[dict], list[dict]]:
+    dk, ck, mk = key
     signals, skipped = [], []
     for sym in names:
-        key = (sym, round(float(capital), 2), cfg_key)
+        skey = (sym, dk, ck, mk)
         try:
-            dk = _data_key(conn, sym)
             with _CACHE_LOCK:
-                hit = _CACHE.get(key)
-            if hit and hit[0] == dk:
-                signals.append(hit[1])
+                hit = _CACHE.get(skey)
+            if hit is not None and not persist:
+                signals.append(hit)
                 continue
-            sig = compact_signal(conn, sym, run_analysis(conn, sym, predictor, capital, cfg))
+            sig = compact_signal(conn, sym, run_analysis(conn, sym, predictor, capital, cfg, persist))
             with _CACHE_LOCK:
-                _CACHE[key] = (dk, sig)
+                _CACHE[skey] = sig
             signals.append(sig)
         except UnknownSymbol:
             skipped.append({"symbol": sym, "reason": "unknown symbol"})
         except ValueError as exc:
             skipped.append({"symbol": sym, "reason": str(exc)})
+        except sqlite3.IntegrityError as exc:  # persist=True racing an import that just replaced this share's bars
+            conn.rollback()
+            skipped.append({"symbol": sym, "reason": f"not stored: {exc}"})
     return signals, skipped
 
 

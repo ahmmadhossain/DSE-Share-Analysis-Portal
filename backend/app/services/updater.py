@@ -28,6 +28,7 @@ import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
+from dse_core import proc_lock
 from dse_core.db import repository as repo
 from dse_core.instruments import classify
 
@@ -70,8 +71,19 @@ def today_dhaka() -> date:
     return datetime.now(DHAKA).date()
 
 
-def status() -> dict:
-    return dict(_state)
+def status(db_path: str | None = None) -> dict:
+    """The updater's state in this process; with `db_path`, also `running` when another worker process is updating."""
+    out = dict(_state)
+    if db_path and not out["running"] and proc_lock.for_database(db_path, "update").held_elsewhere():
+        out.update(running=True, message="updating (another worker process)")
+    return out
+
+
+def _db_file(conn: sqlite3.Connection) -> str:
+    for row in conn.execute("PRAGMA database_list"):
+        if row[1] == "main":
+            return row[2] or ""
+    return ""
 
 
 def purge_demo_data(conn: sqlite3.Connection) -> int:
@@ -281,6 +293,10 @@ def update_to_date(
     """Fetch [last stored date - OVERLAP_DAYS, end] from DSE and store it. Safe to call concurrently (second caller gets 'busy')."""
     if not _lock.acquire(blocking=False):
         return {"status": "busy", "message": "an update is already running"}
+    plock = proc_lock.for_database(_db_file(conn), "update")
+    if not plock.try_acquire():  # another API worker process is updating
+        _lock.release()
+        return {"status": "busy", "message": "an update is already running"}
     t0 = time.perf_counter()
     _state.update(running=True, message="starting", started_at=datetime.now(DHAKA).isoformat(timespec="seconds"))
 
@@ -356,6 +372,7 @@ def update_to_date(
         return result
     finally:
         _state.update(running=False, message="idle")
+        plock.release()
         _lock.release()
 
 
@@ -397,5 +414,5 @@ def data_status(conn: sqlite3.Connection) -> dict:
         "total_symbols": st["total_symbols"],
         "adjustments": st["adjustments"],
         "last_run": dict(st["last_run"]) if st["last_run"] else None,
-        "updater": status(),
+        "updater": status(_db_file(conn)),
     }

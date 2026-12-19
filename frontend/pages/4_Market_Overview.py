@@ -1,6 +1,6 @@
 import pandas as pd
 import streamlit as st
-from api import call, guard, tickers_with_banner
+from api import market_get, tickers_with_banner
 from auth import require_login
 
 require_login()
@@ -9,7 +9,7 @@ st.caption("Top movers, breadth, 52-week extremes and period returns for active 
 tickers_with_banner()
 
 top = st.sidebar.slider("Rows per table", 5, 30, 10)
-data = guard(call, "GET", "/api/v1/market/overview", params={"top": top}, timeout=120)
+data = market_get("/api/v1/market/overview", {"top": top})
 if not data:
     st.stop()
 
