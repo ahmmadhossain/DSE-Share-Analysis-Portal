@@ -1,6 +1,6 @@
 import pandas as pd
 import streamlit as st
-from api import call, guard, tickers_with_banner
+from api import market_get, tickers_with_banner
 from auth import require_login
 
 require_login()
@@ -98,7 +98,7 @@ def board() -> None:
     status = st.session_state.get("pb_status", "all")
     params = {"search": search or None, "sector": picked_sectors, "category": picked_cats, "status": status, "sort": sort}
     params["order"] = "desc" if descending else "asc"
-    data = guard(call, "GET", "/api/v1/market/price-board", params=params, timeout=120)
+    data = market_get("/api/v1/market/price-board", params)
     if not data:
         return
     if st.session_state.get("pb_sector_options") != data["sectors"]:

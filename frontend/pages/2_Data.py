@@ -13,7 +13,7 @@ st.write(
 )
 refresh_sidebar()
 
-s = data_status()
+s = data_status(fresh=True)
 if s is None:
     st.error("The backend is not reachable.")
     st.stop()
