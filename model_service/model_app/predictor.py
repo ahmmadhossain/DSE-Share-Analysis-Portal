@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 from pathlib import Path
 
 import joblib
@@ -8,22 +10,48 @@ import pandas as pd
 
 from .training import predict_proba
 
+log = logging.getLogger("model.predictor")
+RELOAD_CHECK_S = 15.0
+
 
 class Predictor:
-    """Loads the trained artifact once; serves calibrated probabilities."""
+    """Loads the trained artifact once; serves calibrated probabilities. When several API worker processes embed the
+    model, the one that retrains reloads at once and the others pick the new file up within RELOAD_CHECK_S."""
 
     def __init__(self, artifact_dir: str):
         self.dir = Path(artifact_dir)
         self.artifact = None
+        self._mtime: float | None = None
+        self._checked = time.monotonic()
         self.reload()
+
+    def _stamp(self) -> float | None:
+        try:
+            return (self.dir / "model.joblib").stat().st_mtime
+        except OSError:
+            return None
 
     def reload(self) -> bool:
         path = self.dir / "model.joblib"
+        stamp = self._stamp()
         self.artifact = joblib.load(path) if path.exists() else None
+        self._mtime = stamp
         return self.artifact is not None
+
+    def _maybe_reload(self) -> None:
+        now = time.monotonic()
+        if now - self._checked < RELOAD_CHECK_S:
+            return
+        self._checked = now
+        if self._stamp() != self._mtime:
+            try:
+                self.reload()
+            except Exception:  # a file still being written by another process: keep the old model, retry later
+                log.warning("model file changed but could not be loaded yet", exc_info=True)
 
     @property
     def loaded(self) -> bool:
+        self._maybe_reload()
         return self.artifact is not None
 
     def predict(self, features: dict) -> dict:

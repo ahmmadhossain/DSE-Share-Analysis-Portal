@@ -30,7 +30,7 @@ from .routers.api import router
 from .services import analysis, data_summary, dse_csv, fund_manager, fund_manager_store, llm_client, price_board, updater
 from .services.dse_archive import DSEArchiveClient
 from .services.dse_company import DSECompanyClient
-from .services.ml_client import ModelClient
+from .services.ml_client import LocalModelClient, ModelClient
 from .services.ranking import config as ranking_config
 from .services.ranking.jobs import RankingJob
 from .services.scheduler import DailyUpdater, NewsUpdater
@@ -105,10 +105,17 @@ def warm_views_in_background() -> None:
     threading.Thread(target=job, name="warm-view-cache", daemon=True).start()
 
 
-def warm_cache(app: FastAPI, then_fund_manager: bool = False) -> None:
+def warm_cache(app: FastAPI, then_fund_manager: bool = False, only_if_missing: bool = False) -> None:
+    """Precompute the full-market signal scan in the background and store it (signals, indicators and the shared
+    signal_scans row), so visitors never trigger a ~400-share scan. `only_if_missing`: skip when the scan for the
+    current data is already stored (start-up after a restart)."""
+
     def job():
         conn = get_connection(settings.DB_PATH)
         try:
+            if only_if_missing and analysis.has_stored_scan(conn, app.state.model.predict, analysis.get_config()):
+                log.info("signal scan for the current data already stored")
+                return
             t0 = time.perf_counter()
             sigs, skipped = analysis.scan(
                 conn, None, app.state.model.predict, settings.DEFAULT_CAPITAL, analysis.get_config(), persist=True
@@ -176,7 +183,8 @@ def after_update(app: FastAPI, auto_fm: bool) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     prepare_database()
-    app.state.model = ModelClient(settings.MODEL_URL, api_key=settings.API_KEY)
+    # Embedded model: call it in-process rather than over HTTP into our own thread pool.
+    app.state.model = LocalModelClient() if settings.EMBED_MODEL_SERVICE else ModelClient(settings.MODEL_URL, api_key=settings.API_KEY)
     app.state.source = StockChartBDClient(settings.STOCKCHARTBD_URL, settings.STOCKCHARTBD_HOURLY_BUDGET)
     app.state.dse_client_factory = lambda: DSEArchiveClient(settings.DSE_BASE_URL)
     app.state.llm_client = make_llm_client()
@@ -204,7 +212,10 @@ async def lifespan(app: FastAPI):
             settings.DB_PATH, app.state.news_client_factory, settings.NEWS_POLL_MINUTES, settings.NEWS_REFRESH_TIME, settings.NEWS_SYMBOLS
         )
         app.state.news_scheduler.start()
-    warm_views_in_background()
+    if settings.WARM_SIGNAL_CACHE:
+        warm_cache(app, only_if_missing=True)  # also warms the views
+    else:
+        warm_views_in_background()
     if settings.EMBED_MODEL_SERVICE:
         threading.Thread(target=bootstrap_embedded_model, name="model-bootstrap", daemon=True).start()
     yield

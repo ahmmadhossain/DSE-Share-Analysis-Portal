@@ -16,7 +16,6 @@ import numpy as np
 import pandas as pd
 
 from dse_core.config import ANALYSIS_BARS, get_config
-from dse_core.db import repository as repo
 from dse_core.indicators import bollinger, compute_indicators, ema, sma
 from dse_core.structure import find_swings
 
