@@ -130,8 +130,7 @@ def chart(
     cfg = cfg or get_config()
     if conn.execute("SELECT 1 FROM tickers WHERE symbol=?", (symbol,)).fetchone() is None:
         raise analysis.UnknownSymbol(symbol)
-    analysis.ensure_derived(conn, symbol)
-    full = repo.fetch_ohlcv(conn, symbol, timeframe)
+    full = analysis.fetch_bars(conn, symbol, timeframe)  # read-only: Weekly/Monthly derived in memory if needed
     if full.empty:
         raise market.NoMarketData(f"no {timeframe} bars for {symbol}")
 

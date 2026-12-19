@@ -110,7 +110,9 @@ def warm_cache(app: FastAPI, then_fund_manager: bool = False) -> None:
         conn = get_connection(settings.DB_PATH)
         try:
             t0 = time.perf_counter()
-            sigs, skipped = analysis.scan(conn, None, app.state.model.predict, settings.DEFAULT_CAPITAL, analysis.get_config())
+            sigs, skipped = analysis.scan(
+                conn, None, app.state.model.predict, settings.DEFAULT_CAPITAL, analysis.get_config(), persist=True
+            )
             log.info("signal cache warmed: %s signals, %s skipped in %.0fs", len(sigs), len(skipped), time.perf_counter() - t0)
             warm_views(conn)
             if then_fund_manager:

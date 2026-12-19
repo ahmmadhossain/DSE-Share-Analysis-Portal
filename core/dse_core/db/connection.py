@@ -22,15 +22,27 @@ ADDED_COLUMNS = {
 }
 
 
-def get_connection(path: str | Path) -> sqlite3.Connection:
-    """Open SQLite with the pragmas the project relies on (FKs are OFF by default in SQLite)."""
+BUSY_TIMEOUT_MS = 30_000  # a writer waits up to 30 s for another writer instead of failing with "database is locked"
+
+
+def get_connection(path: str | Path, read_only: bool = False) -> sqlite3.Connection:
+    """Open SQLite with the pragmas the project relies on (FKs are OFF by default in SQLite).
+
+    WAL lets any number of readers run alongside the one writer. `read_only` (every GET request) adds
+    PRAGMA query_only, so a request handler that tried to write would fail loudly instead of queueing for the write lock.
+    The memory map lets the worker processes share the database pages the OS has cached instead of copying them."""
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=30, check_same_thread=False)
+    conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("PRAGMA mmap_size = 268435456")  # 256 MB
+    if read_only:
+        conn.execute("PRAGMA query_only = ON")
     return conn
 
 

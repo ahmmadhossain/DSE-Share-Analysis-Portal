@@ -68,11 +68,28 @@ def ensure_derived(conn: sqlite3.Connection, symbol: str) -> None:
     conn.commit()
 
 
+def fetch_bars(conn: sqlite3.Connection, symbol: str, tf: str, daily: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Bars for one timeframe without writing anything: Weekly/Monthly bars a real source supplied, else the same bars
+    ensure_derived would store, built in memory from Daily (a few ms). Keeps every GET request read-only."""
+    if tf not in ("W", "M"):
+        return repo.fetch_ohlcv(conn, symbol, tf)
+    sourced = conn.execute("SELECT 1 FROM ohlcv WHERE symbol=? AND timeframe=? AND source!='derived' LIMIT 1", (symbol, tf)).fetchone()
+    if sourced:
+        return repo.fetch_ohlcv(conn, symbol, tf)
+    d = repo.fetch_ohlcv(conn, symbol, "D") if daily is None else daily
+    if d.empty:
+        return d
+    out = resample_ohlcv(d, tf)
+    out["source"] = "derived"
+    return out
+
+
 def load_frames(conn: sqlite3.Connection, symbol: str) -> dict[str, pd.DataFrame]:
-    ensure_derived(conn, symbol)
+    """Every timeframe's bars for the engine, read-only (Weekly/Monthly derived in memory when no source has them)."""
+    daily = repo.fetch_ohlcv(conn, symbol, "D")
     frames = {}
     for tf in TIMEFRAMES:
-        df = repo.fetch_ohlcv(conn, symbol, tf)
+        df = daily if tf == "D" else fetch_bars(conn, symbol, tf, daily)
         if ANALYSIS_BARS.get(tf):
             df = df.tail(ANALYSIS_BARS[tf]).reset_index(drop=True)
         if len(df) >= MIN_BARS[tf]:
@@ -88,9 +105,13 @@ def run_analysis(
     cfg: dict | None = None,
     persist: bool = True,
 ) -> dict:
+    """One engine run. Request handlers pass persist=False and stay read-only, so they never wait on SQLite's single
+    writer; the computed tables are written by the background signal scan after each data update."""
     cfg = cfg or get_config()
     if conn.execute("SELECT 1 FROM tickers WHERE symbol=?", (symbol,)).fetchone() is None:
         raise UnknownSymbol(symbol)
+    if persist:
+        ensure_derived(conn, symbol)  # the indicator tables reference the Weekly/Monthly rows they were computed on
     frames = load_frames(conn, symbol)
     result = analyze_symbol(frames, cfg, capital, predictor)  # ValueError if too little daily data
     if persist:
@@ -209,7 +230,9 @@ def _data_key(conn: sqlite3.Connection, symbol: str) -> tuple:
     )
 
 
-def scan(conn: sqlite3.Connection, symbols: list[str] | None, predictor, capital: float, cfg: dict) -> tuple[list[dict], list[dict]]:
+def scan(
+    conn: sqlite3.Connection, symbols: list[str] | None, predictor, capital: float, cfg: dict, persist: bool = False
+) -> tuple[list[dict], list[dict]]:
     """Analyse many symbols (default: every active, tradable share). Returns (signals, skipped) so one bad ticker never
     breaks the scan. Results are cached per symbol until its daily data changes, so after the first full-market scan
     (or the scheduler's warm-up) the scanner answers immediately."""
@@ -217,13 +240,15 @@ def scan(conn: sqlite3.Connection, symbols: list[str] | None, predictor, capital
     if len(names) > 20:
         with HEAVY_JOB_LOCK:  # wait while a model training run is using the memory
             try:
-                return _scan(conn, names, predictor, capital, cfg)
+                return _scan(conn, names, predictor, capital, cfg, persist)
             finally:
                 release_memory()  # a full-market scan churns through ~400 shares' frames
-    return _scan(conn, names, predictor, capital, cfg)
+    return _scan(conn, names, predictor, capital, cfg, persist)
 
 
-def _scan(conn: sqlite3.Connection, names: list[str], predictor, capital: float, cfg: dict) -> tuple[list[dict], list[dict]]:
+def _scan(
+    conn: sqlite3.Connection, names: list[str], predictor, capital: float, cfg: dict, persist: bool = False
+) -> tuple[list[dict], list[dict]]:
     cfg_key = json.dumps(cfg, sort_keys=True, default=str)
     signals, skipped = [], []
     for sym in names:
@@ -235,7 +260,7 @@ def _scan(conn: sqlite3.Connection, names: list[str], predictor, capital: float,
             if hit and hit[0] == dk:
                 signals.append(hit[1])
                 continue
-            sig = compact_signal(conn, sym, run_analysis(conn, sym, predictor, capital, cfg))
+            sig = compact_signal(conn, sym, run_analysis(conn, sym, predictor, capital, cfg, persist))
             with _CACHE_LOCK:
                 _CACHE[key] = (dk, sig)
             signals.append(sig)
