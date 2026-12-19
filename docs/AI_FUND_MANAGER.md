@@ -84,8 +84,15 @@ was made from: the last stored price date (`as_of`), the date of the Top 10 list
 The client speaks the OpenAI-compatible `chat/completions` protocol with function tools, so any provider that offers it
 works. `LLM_BASE_URL`, `LLM_MODEL`, `LLM_RESEARCH_MODEL`, `LLM_FALLBACK_MODELS` and `LLM_API_KEY` come from `.env`.
 
-- `LLM_RESEARCH_MODEL` (default `claude-haiku-5.5`) does the tool calls. It cannot file the report.
-- `LLM_MODEL` (default `claude-opus-5`) writes the report from everything the research found.
+- `LLM_RESEARCH_MODEL` (default `auto`) does the tool calls. It cannot file the report.
+- `LLM_MODEL` (default `auto`) writes the report from everything the research found.
+- `auto` (or `popular`) means the provider's most popular model. Once a day (`LLM_POPULAR_MODEL_REFRESH_H`) the backend
+  reads the public rankings page `LLM_POPULAR_MODEL_URL` (default: Cheaper Inference's model rankings, ranked by token
+  volume over `LLM_POPULAR_MODEL_PERIOD`, `24h`), takes the model ranked first, and uses it only if the key's own
+  `GET <LLM_BASE_URL>/models` lists it. The pick is cached in `popular_model.json` next to the database. If the page
+  cannot be read, its format changes or the model is not available to the key, the last good pick is kept, else
+  `LLM_POPULAR_MODEL_FALLBACK` (default `deepseek-v4.1-flash-1214`). `GET /api/v1/fund-manager/status` shows the model in
+  use under `popular_model`. Set a fixed model id instead of `auto` to switch this off.
 - If a model is not allowed for the key (403/404) or keeps failing, the next one is used: research falls back to
   `LLM_MODEL`, then to `LLM_FALLBACK_MODELS` in order. A wrong key (401) stops the run with a clear error.
 - `*-batch` model ids only work through a provider's asynchronous batch API, so they cannot serve an interactive run.
@@ -113,9 +120,9 @@ below the position limit because breadth was narrow, and said which checks they 
 sound but shallower reports, with smaller allocations and less discussion of risk. `claude-fable-5.2-fast` costs about
 2.5 times as much per token as `claude-opus-5` and passed the $0.60 cap before filing a report, so it is not used.
 
-**Default:** `claude-haiku-5.5` researches and `claude-opus-5` writes the report, at about $0.17 per run. For the lowest
-cost (under $0.01 per run, with lighter reasoning), set `LLM_MODEL=claude-haiku-5.5` and leave `LLM_RESEARCH_MODEL`
-empty. Re-run the benchmark when the provider adds models or changes prices:
+**Default (since 2026-12-19):** `auto`, the provider's most popular model, with `deepseek-v4.1-flash-1214` as the
+fallback; the benchmark above predates it. To pin the benchmarked setup instead, set `LLM_RESEARCH_MODEL=claude-haiku-5.5`
+and `LLM_MODEL=claude-opus-5` (about $0.17 per run). Re-run the benchmark when the provider adds models or changes prices:
 
 ```bash
 # inside the backend container, or anywhere with the requirements installed and LLM_* in the environment

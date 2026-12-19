@@ -37,9 +37,10 @@ def fm_status(request: Request, conn=Depends(get_conn)):
     fresh = fund_manager.freshness(conn, client)
     return {
         "configured": client is not None,
-        "model": settings.LLM_MODEL or None,
-        "research_model": settings.LLM_RESEARCH_MODEL or settings.LLM_MODEL or None,
+        "model": getattr(client, "final_model", None) or settings.LLM_MODEL or None,
+        "research_model": getattr(client, "research_model", None) or settings.LLM_RESEARCH_MODEL or settings.LLM_MODEL or None,
         "fallback_models": settings.LLM_FALLBACK_MODELS,
+        "popular_model": picker.info() if (picker := getattr(client, "picker", None)) is not None else None,
         "provider_host": urlparse(settings.LLM_BASE_URL).hostname if settings.LLM_BASE_URL else None,
         "running": fund_manager.is_running(),
         "data_as_of": repo.last_daily_date(conn),

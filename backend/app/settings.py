@@ -50,12 +50,20 @@ STOCKCHARTBD_HOURLY_BUDGET = int(os.getenv("STOCKCHARTBD_HOURLY_BUDGET", "100"))
 # of the portal works as before. The key is a secret: keep it in the git-ignored .env only (see SECURITY.md).
 LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip()  # OpenAI-compatible endpoint, e.g. https://<provider>/v1
-LLM_MODEL = os.getenv("LLM_MODEL", "claude-opus-5").strip()  # writes the final report; any id the provider lists at /v1/models
-# Cheaper model for the research steps (tool calls); empty: LLM_MODEL does everything. If the key may not use it, the
-# research falls back to LLM_MODEL automatically. Default chosen by the benchmark in docs/AI_FUND_MANAGER.md.
-LLM_RESEARCH_MODEL = os.getenv("LLM_RESEARCH_MODEL", "claude-haiku-5.5").strip()
+# Model ids are any id the provider lists at <LLM_BASE_URL>/models. "auto" means the provider's most popular model,
+# looked up once a day from LLM_POPULAR_MODEL_URL and checked against the key's model list (services/popular_model.py).
+LLM_MODEL = os.getenv("LLM_MODEL", "auto").strip()  # writes the final report
+# Model for the research steps (tool calls); empty: LLM_MODEL does everything. If the key may not use it, the research
+# falls back to LLM_MODEL automatically.
+LLM_RESEARCH_MODEL = os.getenv("LLM_RESEARCH_MODEL", "auto").strip()
 # Comma-separated models tried in order when the chosen one is not allowed for the key or keeps failing
-LLM_FALLBACK_MODELS = [m.strip() for m in os.getenv("LLM_FALLBACK_MODELS", "").split(",") if m.strip()]
+LLM_FALLBACK_MODELS = [m.strip() for m in os.getenv("LLM_FALLBACK_MODELS", "deepseek-v4.1-flash-1214").split(",") if m.strip()]
+# Where "auto" finds the most popular model: a public rankings page ranked by token volume (24h, 7d or 30d)
+LLM_POPULAR_MODEL_URL = os.getenv("LLM_POPULAR_MODEL_URL", "https://www.cheaperinference.com/model-rankings?type=text").strip()
+LLM_POPULAR_MODEL_PERIOD = os.getenv("LLM_POPULAR_MODEL_PERIOD", "24h").strip()
+LLM_POPULAR_MODEL_REFRESH_H = float(os.getenv("LLM_POPULAR_MODEL_REFRESH_H", "24"))
+# Used by "auto" whenever the lookup fails or the ranked model is not available to the key
+LLM_POPULAR_MODEL_FALLBACK = os.getenv("LLM_POPULAR_MODEL_FALLBACK", "deepseek-v4.1-flash-1214").strip()
 LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "120"))  # one model call
 FUND_MANAGER_MAX_STEPS = int(os.getenv("FUND_MANAGER_MAX_STEPS", "10"))  # model calls per run, the final report included
 FUND_MANAGER_MAX_COST_USD = float(os.getenv("FUND_MANAGER_MAX_COST_USD", "0.60"))  # hard spending cap per run

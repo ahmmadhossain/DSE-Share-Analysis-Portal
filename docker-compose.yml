@@ -33,9 +33,13 @@ services:
       # Optional AI fund manager (see SECURITY.md): the model provider's key lives only in the git-ignored .env.
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
-      LLM_MODEL: ${LLM_MODEL:-claude-opus-5}
-      LLM_RESEARCH_MODEL: ${LLM_RESEARCH_MODEL:-claude-haiku-5.5}
-      LLM_FALLBACK_MODELS: ${LLM_FALLBACK_MODELS:-}
+      LLM_MODEL: ${LLM_MODEL:-auto}
+      LLM_RESEARCH_MODEL: ${LLM_RESEARCH_MODEL:-auto}
+      LLM_FALLBACK_MODELS: ${LLM_FALLBACK_MODELS:-deepseek-v4.1-flash-1214}
+      LLM_POPULAR_MODEL_URL: ${LLM_POPULAR_MODEL_URL:-https://www.cheaperinference.com/model-rankings?type=text}
+      LLM_POPULAR_MODEL_PERIOD: ${LLM_POPULAR_MODEL_PERIOD:-24h}
+      LLM_POPULAR_MODEL_REFRESH_H: ${LLM_POPULAR_MODEL_REFRESH_H:-24}
+      LLM_POPULAR_MODEL_FALLBACK: ${LLM_POPULAR_MODEL_FALLBACK:-deepseek-v4.1-flash-1214}
       FUND_MANAGER_MAX_STEPS: ${FUND_MANAGER_MAX_STEPS:-10}
       FUND_MANAGER_MAX_COST_USD: ${FUND_MANAGER_MAX_COST_USD:-0.60}
       FUND_MANAGER_RUNS_PER_HOUR: ${FUND_MANAGER_RUNS_PER_HOUR:-4}
