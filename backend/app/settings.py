@@ -33,6 +33,14 @@ AUTO_UPDATE = os.getenv("AUTO_UPDATE", "true").lower() == "true"
 AUTO_UPDATE_TIME = os.getenv("AUTO_UPDATE_TIME", "15:30")  # Asia/Dhaka, after the 14:30 close
 WARM_SIGNAL_CACHE = os.getenv("WARM_SIGNAL_CACHE", "true").lower() == "true"
 
+# Load shedding per API worker process (see main.shed_load): requests running at once, requests allowed to wait for a
+# slot, and the longest wait before answering 503. The worker count itself is API_WORKERS (deploy/start-all.sh).
+MAX_CONCURRENT_REQUESTS = int(os.getenv("MAX_CONCURRENT_REQUESTS", "32"))
+MAX_QUEUED_REQUESTS = int(os.getenv("MAX_QUEUED_REQUESTS", "200"))
+QUEUE_TIMEOUT_S = float(os.getenv("QUEUE_TIMEOUT_S", "10"))
+# Encoded answers of the read-only market endpoints kept per worker (app/http_cache.py); 0 turns the cache off.
+RESPONSE_CACHE_MB = float(os.getenv("RESPONSE_CACHE_MB", "64"))
+
 # Company news, disclosures and financials from the public DSE company pages (services/company_data.py).
 # Follows AUTO_UPDATE unless set on its own; the poll reads one page, the daily refresh one page per share.
 NEWS_AUTO_UPDATE = os.getenv("NEWS_AUTO_UPDATE", os.getenv("AUTO_UPDATE", "true")).lower() == "true"

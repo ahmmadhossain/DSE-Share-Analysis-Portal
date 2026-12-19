@@ -72,13 +72,16 @@ class UpdateRequest(BaseModel):
     start_date: date | None = Field(None, description="Override the start (default: a few days before the last stored date)")
 
 
-def _run_update(db_path: str, factory, req: UpdateRequest) -> None:
+def _run_update(db_path: str, factory, req: UpdateRequest, after_update=None) -> None:
     conn = get_connection(db_path)
     try:
         res = updater.update_to_date(conn, factory(), end=req.end_date, start=req.start_date, actor="user")
         if res.get("status") == "ok" and res.get("rows_written"):
             analysis.clear_signal_cache()
         if res.get("status") == "ok":
+            if after_update:  # precompute the signal scan and warm the views, as after a scheduled update
+                after_update()
+                return
             try:  # the first page load and price board visit after an update are then instant
                 data_summary.warm(conn)
                 price_board.warm(conn)
@@ -95,11 +98,12 @@ def _run_update(db_path: str, factory, req: UpdateRequest) -> None:
     summary="Fetch new DSE daily bars up to today (runs in the background; poll /data/status)",
 )
 def data_update(request: Request, req: UpdateRequest | None = None):
-    if updater.status()["running"]:
+    if updater.status(settings.DB_PATH)["running"]:
         return {"status": "busy", "message": "an update is already running"}
     req = req or UpdateRequest()
+    after = getattr(request.app.state, "after_manual_update", None)
     threading.Thread(
-        target=_run_update, args=(settings.DB_PATH, request.app.state.dse_client_factory, req), name="dse-update", daemon=True
+        target=_run_update, args=(settings.DB_PATH, request.app.state.dse_client_factory, req, after), name="dse-update", daemon=True
     ).start()
     return {"status": "started", "message": "update started; poll GET /api/v1/data/status"}
 

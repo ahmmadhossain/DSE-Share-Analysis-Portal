@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
+import os
 import threading
 import time
 import uuid
@@ -13,9 +15,10 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from dse_core import proc_lock
 from dse_core.db import get_connection, init_db
 
-from . import settings
+from . import http_cache, settings
 from .routers import chart as chart_routes
 from .routers import fund_manager as fund_manager_routes
 from .routers import market as market_routes
@@ -183,18 +186,30 @@ def after_update(app: FastAPI, auto_fm: bool) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    prepare_database()
+    # Several API worker processes (API_WORKERS) may start together: one at a time creates or migrates the schema and
+    # imports the seed file, and exactly one, the "job leader", runs the background jobs (DSE update, signal scan,
+    # ranking, news, model bootstrap). Every worker serves requests.
+    init_lock = proc_lock.for_database(settings.DB_PATH, "init")
+    init_lock.acquire()
+    try:
+        prepare_database()
+    finally:
+        init_lock.release()
+    app.state.jobs_lock = proc_lock.for_database(settings.DB_PATH, "jobs")
+    leader = app.state.jobs_lock.try_acquire()
+    log.info("worker pid %s: %s", os.getpid(), "runs the background jobs" if leader else "serves requests only")
     # Embedded model: call it in-process rather than over HTTP into our own thread pool.
     app.state.model = LocalModelClient() if settings.EMBED_MODEL_SERVICE else ModelClient(settings.MODEL_URL, api_key=settings.API_KEY)
     app.state.source = StockChartBDClient(settings.STOCKCHARTBD_URL, settings.STOCKCHARTBD_HOURLY_BUDGET)
     app.state.dse_client_factory = lambda: DSEArchiveClient(settings.DSE_BASE_URL)
     app.state.llm_client = make_llm_client()
     auto_fm = settings.FUND_MANAGER_AUTO_RUN and app.state.llm_client is not None
-    conn = get_connection(settings.DB_PATH)
-    try:
-        fund_manager_store.fail_stale_runs(conn)
-    finally:
-        conn.close()
+    if leader:  # runs still marked running were cut off by the last shutdown
+        conn = get_connection(settings.DB_PATH)
+        try:
+            fund_manager_store.fail_stale_runs(conn)
+        finally:
+            conn.close()
     app.state.ranking_job = RankingJob(settings.DB_PATH) if ranking_config.RANK_AUTO else None
     if app.state.ranking_job and auto_fm:  # also covers updates made outside the scheduler and a missed day at start-up
         app.state.ranking_job.after_cycle = lambda: run_fund_manager(app)
@@ -203,8 +218,9 @@ async def lifespan(app: FastAPI):
         app.state.scheduler = DailyUpdater(
             settings.DB_PATH, app.state.dse_client_factory, settings.AUTO_UPDATE_TIME, on_success=lambda: after_update(app, auto_fm)
         )
-        app.state.scheduler.start()
-    if app.state.ranking_job:
+        if leader:
+            app.state.scheduler.start()
+    if app.state.ranking_job and leader:
         app.state.ranking_job.start()
     app.state.news_client_factory = lambda: DSECompanyClient(settings.DSE_BASE_URL, gap_s=settings.NEWS_REQUEST_GAP_S)
     app.state.news_scheduler = None
@@ -212,17 +228,22 @@ async def lifespan(app: FastAPI):
         app.state.news_scheduler = NewsUpdater(
             settings.DB_PATH, app.state.news_client_factory, settings.NEWS_POLL_MINUTES, settings.NEWS_REFRESH_TIME, settings.NEWS_SYMBOLS
         )
-        app.state.news_scheduler.start()
-    if settings.WARM_SIGNAL_CACHE:
+        if leader:
+            app.state.news_scheduler.start()
+    # A manual "Refresh DSE data" (any worker) precomputes the new signals like the scheduled update does.
+    app.state.after_manual_update = (lambda: warm_cache(app)) if settings.WARM_SIGNAL_CACHE else None
+    if leader and settings.WARM_SIGNAL_CACHE:
         warm_cache(app, only_if_missing=True)  # also warms the views
     else:
         warm_views_in_background()
-    if settings.EMBED_MODEL_SERVICE:
+    if settings.EMBED_MODEL_SERVICE and leader:
         threading.Thread(target=bootstrap_embedded_model, name="model-bootstrap", daemon=True).start()
     yield
-    for job in (app.state.scheduler, app.state.news_scheduler, app.state.ranking_job):
-        if job:
-            job.stop()
+    if leader:
+        for job in (app.state.scheduler, app.state.news_scheduler, app.state.ranking_job):
+            if job:
+                job.stop()
+        app.state.jobs_lock.release()
 
 
 def bootstrap_embedded_model() -> None:
@@ -259,6 +280,12 @@ if settings.EMBED_MODEL_SERVICE:
     app.mount("/_model", model_api)
 
 
+@app.middleware("http")
+async def response_cache(request: Request, call_next):
+    """Registered first, so it runs innermost: after the API key check, inside the access log and load shedding."""
+    return await http_cache.serve(request, call_next)
+
+
 # Reachable without the key: the container health check and the API docs (they hold no data).
 OPEN_PATHS = frozenset({"/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 
@@ -288,6 +315,42 @@ async def access_log(request: Request, call_next):
     return response
 
 
+# Load shedding, per worker process. At most MAX_CONCURRENT_REQUESTS requests run at once; up to MAX_QUEUED_REQUESTS
+# more wait, each at most QUEUE_TIMEOUT_S, and everything beyond gets 503 + Retry-After at once. Without it a burst
+# queued thousands of requests whose visitors had long given up, and the API stayed unresponsive for minutes afterwards.
+# Registered last, so it runs first: shed requests cost almost nothing.
+_SLOTS = asyncio.Semaphore(settings.MAX_CONCURRENT_REQUESTS)
+_queue = {"waiting": 0, "shed": 0}
+UNLIMITED_PATHS = frozenset({"/health"})
+
+
+def _overloaded(reason: str) -> JSONResponse:
+    _queue["shed"] += 1
+    return JSONResponse({"detail": f"server busy ({reason}); try again in a few seconds"}, status_code=503, headers={"Retry-After": "5"})
+
+
+@app.middleware("http")
+async def shed_load(request: Request, call_next):
+    if request.url.path in UNLIMITED_PATHS:
+        return await call_next(request)
+    if _SLOTS.locked():
+        if _queue["waiting"] >= settings.MAX_QUEUED_REQUESTS:
+            return _overloaded("queue full")
+        _queue["waiting"] += 1
+        try:
+            await asyncio.wait_for(_SLOTS.acquire(), timeout=settings.QUEUE_TIMEOUT_S)
+        except TimeoutError:
+            return _overloaded("queue wait too long")
+        finally:
+            _queue["waiting"] -= 1
+    else:
+        await _SLOTS.acquire()
+    try:
+        return await call_next(request)
+    finally:
+        _SLOTS.release()
+
+
 @app.exception_handler(CacheBusy)
 async def cache_busy(request: Request, exc: CacheBusy):
     """A long computation (the first full-market scan after new data) is already running for another visitor."""
@@ -296,7 +359,18 @@ async def cache_busy(request: Request, exc: CacheBusy):
 
 @app.get("/health", tags=["ops"])
 def health(request: Request):
-    return {"status": "ok", "model": request.app.state.model.health()}
+    return {
+        "status": "ok",
+        "model": request.app.state.model.health(),
+        "worker": {
+            "pid": os.getpid(),
+            "job_leader": app.state.jobs_lock.held if hasattr(app.state, "jobs_lock") else None,
+            "waiting": _queue["waiting"],
+            "shed": _queue["shed"],
+            "analysis_cache": analysis.RESPONSES.stats(),
+            "response_cache": http_cache.CACHE.stats(),
+        },
+    }
 
 
 app.include_router(router)
