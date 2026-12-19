@@ -8,9 +8,14 @@ from dse_core.db import get_connection
 
 from . import settings
 
+READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-def get_conn() -> Iterator:
-    conn = get_connection(settings.DB_PATH)
+
+def get_conn(request: Request) -> Iterator:
+    """One SQLite connection per request. GET requests get a read-only one (PRAGMA query_only): in WAL mode readers never
+    block each other or the writer, and a read can never take the single write lock that made busy pages fail with
+    'database is locked'."""
+    conn = get_connection(settings.DB_PATH, read_only=request.method in READ_METHODS)
     try:
         yield conn
     finally:

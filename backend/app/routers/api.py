@@ -233,7 +233,7 @@ def ohlcv(
     adjusted: bool = ADJUSTED,
     conn=Depends(get_conn),
 ):
-    df = repo.fetch_ohlcv(conn, symbol, timeframe).tail(limit)
+    df = analysis.fetch_bars(conn, symbol, timeframe).tail(limit)
     if df.empty:
         raise HTTPException(404, f"no {timeframe} bars for {symbol}")
     if not adjusted:
@@ -252,7 +252,7 @@ def analyse(
     model: ModelClient = Depends(get_model),
 ):
     try:
-        result = analysis.run_analysis(conn, symbol, model.predict, capital, get_config())
+        result = analysis.run_analysis(conn, symbol, model.predict, capital, get_config(), persist=False)
     except analysis.UnknownSymbol:
         raise HTTPException(404, f"unknown symbol {symbol}")
     except ValueError as exc:
