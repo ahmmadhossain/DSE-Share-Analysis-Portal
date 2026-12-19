@@ -55,6 +55,7 @@ ROW_COLUMNS = [
 
 _CACHE: dict[str, tuple] = {}
 _LOCK = threading.Lock()
+_BUILD_LOCK = threading.Lock()
 
 
 class NoMarketData(LookupError):
@@ -91,7 +92,12 @@ def pct(a, b):
 def _signature(conn: sqlite3.Connection, as_of: str) -> tuple:
     day = conn.execute("SELECT COUNT(*), ROUND(SUM(close), 2) FROM ohlcv WHERE timeframe='D' AND datetime=?", (as_of,)).fetchone()
     adj = conn.execute("SELECT COUNT(*), MAX(detected_at) FROM price_adjustments").fetchone()
-    sig = conn.execute("SELECT MAX(computed_at), COUNT(*) FROM final_signals").fetchone()
+    # The stored full-market scan marks a finished set of signals; final_signals alone changes row by row while the
+    # background scan writes it, which would rebuild the snapshot on every request during the scan.
+    sig = (
+        conn.execute("SELECT scan_id, computed_at FROM signal_scans LIMIT 1").fetchone()
+        or conn.execute("SELECT MAX(computed_at), COUNT(*) FROM final_signals").fetchone()
+    )
     meta = conn.execute("SELECT COUNT(*), SUM(is_active), MAX(updated_at) FROM tickers").fetchone()
     return (as_of, *tuple(day), *tuple(adj), *tuple(sig), *tuple(meta))
 
@@ -112,10 +118,15 @@ def snapshot(conn: sqlite3.Connection) -> tuple[str, pd.DataFrame]:
         hit = _CACHE.get("snapshot")
     if hit and hit[0] == key:
         return as_of, hit[1]
-    df = _build_snapshot(conn, as_of)
-    with _LOCK:
-        _CACHE["snapshot"] = (key, df)
-    return as_of, df
+    with _BUILD_LOCK:  # single-flight: one build, concurrent requests wait for it
+        with _LOCK:
+            hit = _CACHE.get("snapshot")
+        if hit and hit[0] == key:
+            return as_of, hit[1]
+        df = _build_snapshot(conn, as_of)
+        with _LOCK:
+            _CACHE["snapshot"] = (key, df)
+        return as_of, df
 
 
 def _latest_signals(conn: sqlite3.Connection) -> pd.DataFrame:

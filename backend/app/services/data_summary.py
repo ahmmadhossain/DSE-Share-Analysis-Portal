@@ -26,6 +26,7 @@ UNTRADABLE = frozenset({"INDEX", "GOVDBT", "CB", "DB"})  # same set as repositor
 
 _CACHE: dict[tuple[str, str], tuple[tuple, object]] = {}
 _LOCK = threading.Lock()
+_BUILDING: dict[tuple[str, str], threading.Lock] = {}
 
 
 def _db_file(conn: sqlite3.Connection) -> str:
@@ -52,12 +53,18 @@ def cached(conn: sqlite3.Connection, name: str, build: Callable[[], T]) -> T:
     key = fingerprint(conn)
     with _LOCK:
         hit = _CACHE.get((db, name))
+        gate = _BUILDING.setdefault((db, name), threading.Lock())
     if hit and hit[0] == key:
         return hit[1]
-    value = build()
-    with _LOCK:
-        _CACHE[(db, name)] = (key, value)
-    return value
+    with gate:  # single-flight: concurrent page loads wait for one build instead of each scanning 1.4 M rows
+        with _LOCK:
+            hit = _CACHE.get((db, name))
+        if hit and hit[0] == key:
+            return hit[1]
+        value = build()
+        with _LOCK:
+            _CACHE[(db, name)] = (key, value)
+        return value
 
 
 def clear() -> None:

@@ -19,7 +19,7 @@ from dse_core.memory import HEAVY_JOB_LOCK, release_memory
 from dse_core.portfolio import plan as plan_portfolio
 from dse_core.resample import resample_ohlcv
 
-from . import adjustments
+from . import adjustments, data_summary
 from .persist import persist_signal, persist_timeframe
 from .result_cache import ResultCache
 
@@ -219,6 +219,7 @@ def compact_signal(conn: sqlite3.Connection, symbol: str, result: dict) -> dict:
 _CACHE: dict[tuple, dict] = {}  # (symbol, data_key, cfg_key, model_key) -> compact signal
 _CACHE_LOCK = threading.Lock()
 _SCANS = ResultCache(8)  # whole-market scans: (data_key, cfg_key, model_key) -> (signals, skipped)
+SCAN_WAIT_S = float(os.getenv("SCAN_WAIT_S", "20"))  # a visitor waits this long for a full-market scan, then gets 503
 RESPONSES = ResultCache(int(os.getenv("ANALYSIS_CACHE_ENTRIES", "1024")))  # shaped API answers (analysis, chart)
 
 
@@ -270,10 +271,19 @@ def scan(
     each DSE update (persist=True, which also stores it in SQLite for the other worker processes), or else by the first
     request, while concurrent requests wait for that one result. Per-share results are cached too, so a plan for a
     hand-picked list of shares reuses them."""
-    names = symbols or [t["symbol"] for t in repo.list_tickers(conn, tradable_only=True)]
     key = (data_key(conn), cfg_key(cfg), model_key(predictor))
     if symbols is None and not persist:
-        return _copy(_SCANS.get_or_compute(key, lambda: _stored_scan(conn, key) or _heavy_scan(conn, names, predictor, capital, cfg, key)))
+        hit = _SCANS.get(key)
+        if hit is not None:
+            return _copy(hit)
+        return _copy(
+            _SCANS.get_or_compute(
+                key,
+                lambda: _stored_scan(conn, key) or _heavy_scan(conn, _all_symbols(conn), predictor, capital, cfg, key),
+                wait_timeout=SCAN_WAIT_S,
+            )
+        )
+    names = symbols or _all_symbols(conn)
     result = (
         _heavy_scan(conn, names, predictor, capital, cfg, key, persist)
         if len(names) > 20
@@ -284,6 +294,10 @@ def scan(
         if persist:
             _store_scan(conn, key, result)
     return _copy(result)
+
+
+def _all_symbols(conn: sqlite3.Connection) -> list[str]:
+    return [t["symbol"] for t in data_summary.list_tickers(conn, tradable_only=True)]  # cached, same order as repo
 
 
 def _heavy_scan(conn, names, predictor, capital, cfg, key, persist=False):

@@ -33,6 +33,7 @@ from .services.dse_company import DSECompanyClient
 from .services.ml_client import LocalModelClient, ModelClient
 from .services.ranking import config as ranking_config
 from .services.ranking.jobs import RankingJob
+from .services.result_cache import CacheBusy
 from .services.scheduler import DailyUpdater, NewsUpdater
 from .services.stockchartbd import StockChartBDClient
 
@@ -285,6 +286,12 @@ async def access_log(request: Request, call_next):
     )
     response.headers["X-Request-ID"] = rid
     return response
+
+
+@app.exception_handler(CacheBusy)
+async def cache_busy(request: Request, exc: CacheBusy):
+    """A long computation (the first full-market scan after new data) is already running for another visitor."""
+    return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": "15"})
 
 
 @app.get("/health", tags=["ops"])

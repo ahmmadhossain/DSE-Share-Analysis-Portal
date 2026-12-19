@@ -17,6 +17,10 @@ from typing import TypeVar
 T = TypeVar("T")
 
 
+class CacheBusy(RuntimeError):
+    """Another request is still computing this answer and `wait_timeout` passed (the API answers 503 + Retry-After)."""
+
+
 class ResultCache:
     def __init__(self, max_entries: int):
         self.max_entries = max_entries
@@ -40,13 +44,17 @@ class ResultCache:
             while len(self._data) > self.max_entries:
                 self._data.popitem(last=False)
 
-    def get_or_compute(self, key: Hashable, compute: Callable[[], T]) -> T:
+    def get_or_compute(self, key: Hashable, compute: Callable[[], T], wait_timeout: float | None = None) -> T:
         hit = self.get(key)
         if hit is not None:
             return hit
         with self._lock:
             gate = self._inflight.setdefault(key, threading.Lock())
-        with gate:  # one computation per key; the others wait here and then read its result
+        # One computation per key; the others wait here and then read its result. With `wait_timeout` they give up
+        # instead of holding a worker thread for a long computation (a cold full-market scan takes over a minute).
+        if not gate.acquire(timeout=-1 if wait_timeout is None else wait_timeout):
+            raise CacheBusy("this result is still being computed; try again shortly")
+        try:
             hit = self.get(key)
             if hit is not None:
                 return hit
@@ -59,6 +67,8 @@ class ResultCache:
             finally:
                 with self._lock:
                     self._inflight.pop(key, None)
+        finally:
+            gate.release()
 
     def clear(self) -> None:
         with self._lock:
