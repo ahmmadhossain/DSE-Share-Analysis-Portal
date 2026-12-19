@@ -316,9 +316,12 @@ All settings are environment variables (see `.env.example`); no secrets are requ
 | `LOG_LEVEL` | `INFO` | Log level of all services |
 | `LLM_API_KEY` | (empty: off) | Secret key of an OpenAI-compatible model provider, for the AI fund manager |
 | `LLM_BASE_URL` | (empty) | The provider's `https://.../v1` address |
-| `LLM_MODEL` | `claude-opus-5` | Model that writes the fund manager's report |
-| `LLM_RESEARCH_MODEL` | `claude-haiku-5.5` | Cheaper model for the research steps (empty: `LLM_MODEL` does everything) |
-| `LLM_FALLBACK_MODELS` | (empty) | Models tried in order when one is not allowed for the key or keeps failing |
+| `LLM_MODEL` | `auto` | Model that writes the fund manager's report; `auto`: picked daily by `LLM_AUTO_STRATEGY` |
+| `LLM_RESEARCH_MODEL` | `auto` | Model for the research steps (empty: `LLM_MODEL` does everything) |
+| `LLM_FALLBACK_MODELS` | `deepseek-v4.1-flash-1214` | Models tried in order when one is not allowed for the key or keeps failing |
+| `LLM_AUTO_STRATEGY` | `cheap_efficient` | `cheap_efficient`: cheapest of the `LLM_AUTO_TOP_N` (10) most used models that passes a live tool-call and JSON check; `popular`: the most used one |
+| `LLM_POPULAR_MODEL_URL` | Cheaper Inference model rankings | Public rankings page `auto` reads (also `_PERIOD` `24h`, `_REFRESH_H` `24`) |
+| `LLM_POPULAR_MODEL_FALLBACK` | `deepseek-v4.1-flash-1214` | Model `auto` uses when the lookup fails or the ranked model is not available to the key |
 | `FUND_MANAGER_MAX_COST_USD` | `0.60` | Spending cap per run (also `FUND_MANAGER_MAX_STEPS`, `_MAX_TOKENS`, `_DEADLINE_S`) |
 | `FUND_MANAGER_RUNS_PER_HOUR` | `4` | Rate limit of the run endpoint |
 | `FUND_MANAGER_AUTO_RUN` | `true` | Make the day's AI report once after the scheduled update (needs `LLM_API_KEY`); reused until new data |

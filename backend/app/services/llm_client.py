@@ -18,6 +18,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from . import popular_model
+
 log = logging.getLogger("backend.llm")
 
 RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529})
@@ -183,23 +185,50 @@ class ModelRouter:
 
     role "research": the tool-calling steps (shortlisting, reading data) -> LLM_RESEARCH_MODEL, default LLM_MODEL.
     role "final": the report the user reads -> LLM_MODEL.
+    `auto` (or `popular`) in any of them means the provider's most popular model, looked up once a day.
     Then LLM_FALLBACK_MODELS in order, when the chosen model is not allowed for the key (403/404) or keeps failing
     (5xx/timeouts after the retries); research falls back to LLM_MODEL first. A wrong key (401) or a bad request (400) does not fall back."""
 
-    def __init__(self, base: OpenAICompatibleClient, final_model: str, research_model: str = "", fallbacks: list[str] | None = None):
-        self.base, self.final_model = base, final_model
-        self.research_model = research_model or final_model
+    def __init__(
+        self,
+        base: OpenAICompatibleClient,
+        final_model: str,
+        research_model: str = "",
+        fallbacks: list[str] | None = None,
+        picker=None,
+    ):
+        self.base, self.picker = base, picker
+        self._final, self._research = final_model, research_model or final_model
         self.fallbacks = [m for m in (fallbacks or []) if m]
-        self.model = final_model if self.research_model == final_model else f"{final_model} (research: {self.research_model})"
         self._dead: set[str] = set()  # models that answered 403/404 in this process
+
+    def _resolve(self, name: str) -> str:
+        """`auto`/`popular`: the provider's most popular model (services/popular_model.py), else the name as given."""
+        if self.picker is not None and popular_model.is_auto(name):
+            return self.picker.current()
+        return name
+
+    @property
+    def final_model(self) -> str:
+        return self._resolve(self._final)
+
+    @property
+    def research_model(self) -> str:
+        return self._resolve(self._research)
+
+    @property
+    def model(self) -> str:
+        final, research = self.final_model, self.research_model
+        return final if research == final else f"{final} (research: {research})"
 
     def __repr__(self) -> str:
         return f"ModelRouter(model={self.model!r}, fallbacks={self.fallbacks!r})"
 
     def chain(self, role: str) -> list[str]:
-        first = [self.research_model, self.final_model] if role == "research" else [self.final_model]
+        final = self.final_model
+        first = [self.research_model, final] if role == "research" else [final]
         out = []
-        for m in [*first, *self.fallbacks]:
+        for m in [*first, *(self._resolve(f) for f in self.fallbacks)]:
             if m not in out and m not in self._dead:
                 out.append(m)
         return out or first[:1]
@@ -219,9 +248,52 @@ class ModelRouter:
         raise last or LLMError("no model configured")
 
 
+PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_price",
+        "description": "Latest close price of a DSE share",
+        "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]},
+    },
+}
+
+
+def probe_model(base: OpenAICompatibleClient, model: str, max_tokens: int = 1500) -> str | None:
+    """A quick live check before an auto-picked model is used: one tool call and one JSON answer, each within a normal
+    token budget. Returns None when both work, else the reason. Costs a fraction of a cent."""
+    try:
+        r = base.chat(
+            [{"role": "user", "content": "Use the get_price tool to look up the price of the share GP."}],
+            [PROBE_TOOL],
+            max_tokens,
+            model=model,
+        )
+        if not any(c.name == "get_price" and str(c.arguments.get("symbol", "")).upper() == "GP" for c in r.tool_calls):
+            return f"no get_price tool call (finish_reason {r.finish_reason})"
+        r = base.chat(
+            [{"role": "user", "content": 'Reply with only this JSON object and nothing else: {"ok": true}'}],
+            max_tokens=max_tokens,
+            model=model,
+        )
+        text = (r.content or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        try:
+            if json.loads(text) != {"ok": True}:
+                return "wrong JSON answer"
+        except ValueError:
+            return f"no JSON answer (finish_reason {r.finish_reason}, {len(text)} characters)"
+    except LLMError as exc:
+        return str(exc)[:150]
+    return None
+
+
 def from_settings(settings) -> ModelRouter | None:
     """The configured client, or None when LLM_API_KEY, LLM_BASE_URL or LLM_MODEL is empty (the feature is optional)."""
     if not (settings.LLM_API_KEY and settings.LLM_BASE_URL and settings.LLM_MODEL):
         return None
     base = OpenAICompatibleClient(settings.LLM_BASE_URL, settings.LLM_API_KEY, settings.LLM_MODEL, timeout=settings.LLM_TIMEOUT_S)
-    return ModelRouter(base, settings.LLM_MODEL, settings.LLM_RESEARCH_MODEL, settings.LLM_FALLBACK_MODELS)
+    names = [settings.LLM_MODEL, settings.LLM_RESEARCH_MODEL, *settings.LLM_FALLBACK_MODELS]
+    picker = None
+    if any(popular_model.is_auto(n) for n in names):
+        checker = OpenAICompatibleClient(settings.LLM_BASE_URL, settings.LLM_API_KEY, "", timeout=60, retries=1)
+        picker = popular_model.from_settings(settings, probe=lambda m: probe_model(checker, m))
+    return ModelRouter(base, settings.LLM_MODEL, settings.LLM_RESEARCH_MODEL, settings.LLM_FALLBACK_MODELS, picker=picker)
