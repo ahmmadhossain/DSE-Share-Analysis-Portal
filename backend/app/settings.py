@@ -35,7 +35,7 @@ WARM_SIGNAL_CACHE = os.getenv("WARM_SIGNAL_CACHE", "true").lower() == "true"
 
 # Load shedding per API worker process (see main.shed_load): requests running at once, requests allowed to wait for a
 # slot, and the longest wait before answering 503. The worker count itself is API_WORKERS (deploy/start-all.sh).
-MAX_CONCURRENT_REQUESTS = int(os.getenv("MAX_CONCURRENT_REQUESTS", "32"))
+MAX_CONCURRENT_REQUESTS = int(os.getenv("MAX_CONCURRENT_REQUESTS", "8"))
 MAX_QUEUED_REQUESTS = int(os.getenv("MAX_QUEUED_REQUESTS", "200"))
 QUEUE_TIMEOUT_S = float(os.getenv("QUEUE_TIMEOUT_S", "10"))
 # Encoded answers of the read-only market endpoints kept per worker (app/http_cache.py); 0 turns the cache off.
