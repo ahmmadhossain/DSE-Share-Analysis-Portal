@@ -4,7 +4,7 @@ import sqlite3
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SCHEMA_HISTORY = [
     (2, "v2: + price_adjustments (DSE corporate actions)"),
     (3, "v3: + saved_screens (screener)"),
@@ -13,6 +13,7 @@ SCHEMA_HISTORY = [
     (6, "v6: + fund_manager_runs, fund_manager_picks (AI fund manager)"),
     (7, "v7: + rank_models, rank_backtests, rank_backtest_daily, top10_predictions, top10_outcomes, rank_jobs (Top 10 ranking)"),
     (8, "v8: + fund_manager_runs.data_key, top10_as_of, models_used (AI report reused until new data arrives)"),
+    (9, "v9: + signal_scans (precomputed full-market signals shared by the API workers)"),
 ]
 
 # Columns added to existing tables after their first version: CREATE TABLE IF NOT EXISTS does not add them to an

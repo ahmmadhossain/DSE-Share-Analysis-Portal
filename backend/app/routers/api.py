@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tempfile
@@ -251,13 +252,31 @@ def analyse(
     conn=Depends(get_conn),
     model: ModelClient = Depends(get_model),
 ):
+    cfg = get_config()
+
+    def compute():
+        result = analysis.run_analysis(conn, symbol, model.predict, capital, cfg, persist=False)
+        return analysis.to_response(symbol, result, timeframe, limit, None if adjusted else adjustments.load(conn, symbol))
+
+    # Same share, settings and data version: the same answer, computed once (see services/result_cache.py).
+    key = (
+        "analysis",
+        symbol,
+        timeframe,
+        limit,
+        round(capital, 2),
+        adjusted,
+        analysis.data_key(conn),
+        analysis.cfg_key(cfg),
+        cfg.get("portfolio") and json.dumps(cfg["portfolio"], sort_keys=True),
+        analysis.model_key(model.predict),
+    )
     try:
-        result = analysis.run_analysis(conn, symbol, model.predict, capital, get_config(), persist=False)
+        return analysis.RESPONSES.get_or_compute(key, compute)
     except analysis.UnknownSymbol:
         raise HTTPException(404, f"unknown symbol {symbol}")
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    return analysis.to_response(symbol, result, timeframe, limit, None if adjusted else adjustments.load(conn, symbol))
 
 
 @router.get("/signals", tags=["analysis"])

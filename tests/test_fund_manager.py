@@ -424,7 +424,7 @@ class MigrationTests(unittest.TestCase):
         )
         conn.execute("INSERT INTO fund_manager_runs (trigger, model, status, as_of, cost_usd) VALUES ('user','m','ok','2025-01-02',0.2)")
         conn.commit()
-        self.assertEqual(connection.init_db(conn), 8)
+        self.assertEqual(connection.init_db(conn), connection.SCHEMA_VERSION)
         connection.init_db(conn)  # idempotent
         cols = {r[1] for r in conn.execute("PRAGMA table_info(fund_manager_runs)")}
         self.assertTrue({"data_key", "top10_as_of", "models_used"} <= cols)

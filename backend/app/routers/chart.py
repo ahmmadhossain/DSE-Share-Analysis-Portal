@@ -30,9 +30,28 @@ def symbol_chart(
     conn=Depends(get_conn),
     model: ModelClient = Depends(get_model),
 ):
+    cfg = get_config()
+    key = (
+        "chart",
+        symbol,
+        timeframe,
+        limit,
+        adjusted,
+        tuple(sma or ()) if sma is not None else None,
+        tuple(ema or ()) if ema is not None else None,
+        bb_period,
+        bb_std,
+        engine,
+        analysis.data_key(conn),
+        analysis.cfg_key(cfg),
+        analysis.model_key(model.predict),
+    )
     try:
-        return chart.chart(
-            conn, symbol, timeframe, limit, adjusted, sma, ema, bb_period, bb_std, engine, model.predict if engine else None, get_config()
+        return analysis.RESPONSES.get_or_compute(
+            key,
+            lambda: chart.chart(
+                conn, symbol, timeframe, limit, adjusted, sma, ema, bb_period, bb_std, engine, model.predict if engine else None, cfg
+            ),
         )
     except analysis.UnknownSymbol:
         raise HTTPException(404, f"unknown symbol {symbol}")

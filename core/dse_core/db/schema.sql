@@ -438,6 +438,15 @@ CREATE TABLE IF NOT EXISTS rank_jobs (
     status TEXT, message TEXT, details_json TEXT
 );
 
+-- The newest full-market signal scan, stored by the background job after each data update so that every API worker
+-- process serves the signals page and portfolio plans from it instead of re-analysing ~400 shares (v9).
+CREATE TABLE IF NOT EXISTS signal_scans (
+    scan_id TEXT PRIMARY KEY,                    -- hash of (data version, engine settings, AI model version)
+    signals_json TEXT NOT NULL,
+    skipped_json TEXT NOT NULL,
+    computed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT (datetime('now')),
