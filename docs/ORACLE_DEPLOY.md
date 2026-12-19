@@ -6,8 +6,10 @@ The portal is deployed on an Oracle Cloud Always Free VM: **live at <http://129.
 This guide reproduces that setup from scratch. Always Free includes an **Ampere A1 (ARM64) VM with up to 4 OCPU and
 24 GB RAM** and AMD/Intel shapes; the portal runs on either, and keeps the SQLite database on the VM's persistent disk.
 
-What you will end up with: one Docker container (`dse-portal`) built from `./Dockerfile`, started with
-`docker-compose.oracle.yml`, serving the UI on **http://YOUR_VM_IP:8501**. The database is the file
+What you will end up with: one Docker container (`dse-portal`) built from `./Dockerfile` and a small nginx proxy
+container (`dse-proxy`) in front of it, started with `docker-compose.oracle.yml`, serving the UI on
+**http://YOUR_VM_IP:8501**. The proxy adds compression, browser caching, per-visitor rate limits and a "busy" page,
+and spreads visitors over several UI processes (see [PERFORMANCE.md](PERFORMANCE.md) for capacity and settings). The database is the file
 `~/dse-share-analysis-portal/data/dse.db` on the VM's boot disk. It survives restarts, rebuilds and reboots.
 The container restarts by itself after a crash or a reboot (`restart: unless-stopped`, Docker enabled at boot).
 
@@ -104,14 +106,15 @@ Run these inside `~/dse-share-analysis-portal` (after logging out and back in on
 | Task | Command |
 |---|---|
 | Status | `docker compose -f docker-compose.oracle.yml ps` |
-| Logs | `docker logs -f dse-portal` |
+| Logs | `docker logs -f dse-portal` (proxy: `docker logs -f dse-proxy`) |
 | Restart | `docker compose -f docker-compose.oracle.yml restart` |
 | Stop | `docker compose -f docker-compose.oracle.yml down` (data is kept) |
 | Update to latest code | run the installer command from step 4 again, or `git pull && docker compose -f docker-compose.oracle.yml up -d --build` |
 | Back up the database | `sudo docker stop dse-portal && cp data/dse.db ~/dse-backup-$(date +%F).db && sudo docker start dse-portal` |
 | Copy a backup to your PC | (PowerShell) `scp -i KEY ubuntu@YOUR_VM_IP:~/dse-backup-*.db .` |
 
-Settings live in `~/dse-share-analysis-portal/.env` (port, `TRAIN_MAX_BARS`, `AUTO_UPDATE_TIME`, `DSE_CSV_URL`).
+Settings live in `~/dse-share-analysis-portal/.env` (port, `TRAIN_MAX_BARS`, `AUTO_UPDATE_TIME`, `DSE_CSV_URL`, and the
+capacity settings `API_WORKERS`, `UI_PROCESSES`, `PROXY_*` described in [PERFORMANCE.md](PERFORMANCE.md)).
 After editing it run `docker compose -f docker-compose.oracle.yml up -d`.
 
 ## 6. Auto-start after reboot

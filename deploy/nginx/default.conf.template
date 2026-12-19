@@ -4,8 +4,9 @@
 # - gzip for the page's JavaScript, CSS and JSON (Streamlit's websocket compresses itself);
 # - long browser caching of Streamlit's versioned static files, so a returning visitor downloads ~2 MB less;
 # - per-visitor limits: PROXY_RATE_PER_IP requests a second (with a burst) and PROXY_CONN_PER_IP open connections;
-# - load shedding: above PROXY_MAX_SESSIONS live sessions (websockets) new visitors get a short "busy" page with an
-#   automatic retry instead of making every open session slow.
+# - several Streamlit processes (see the upstream block), each visitor IP pinned to one;
+# - load shedding: above PROXY_MAX_SESSIONS live sessions (websockets) new sessions are refused (the page keeps
+#   retrying on its own) instead of making every open session slow, and over-limit HTTP requests get a "busy" page.
 
 limit_req_zone  $binary_remote_addr zone=per_ip_rate:10m rate=${PROXY_RATE_PER_IP}r/s;
 limit_conn_zone $binary_remote_addr zone=per_ip_conn:10m;
@@ -18,8 +19,15 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
+# The portal runs up to four Streamlit processes on 8501-8504 (UI_PROCESSES, deploy/start-all.sh). Each visitor IP
+# sticks to one, so a page's websocket and its file uploads reach the same process. Ports that are not running are
+# skipped after one refused connection (max_fails), so the list works for any UI_PROCESSES from 1 to 4.
 upstream portal {
-    server ${PORTAL_UPSTREAM};
+    hash $remote_addr consistent;
+    server ${PORTAL_HOST}:8501 max_fails=1 fail_timeout=60s;
+    server ${PORTAL_HOST}:8502 max_fails=1 fail_timeout=60s;
+    server ${PORTAL_HOST}:8503 max_fails=1 fail_timeout=60s;
+    server ${PORTAL_HOST}:8504 max_fails=1 fail_timeout=60s;
     keepalive 32;
 }
 
@@ -40,6 +48,8 @@ server {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_next_upstream error timeout;  # a stopped UI process: try the next one
+    proxy_connect_timeout 2s;
 
     error_page 503 /busy.html;
     error_page 429 /busy.html;
@@ -73,8 +83,7 @@ server {
         limit_req zone=per_ip_rate burst=200 nodelay;
         proxy_pass http://portal;
         proxy_set_header Connection "";
-        expires 30d;
-        add_header Cache-Control "public, immutable";
+        add_header Cache-Control "public, max-age=2592000, immutable";
     }
 
     location / {

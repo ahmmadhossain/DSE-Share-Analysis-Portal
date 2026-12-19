@@ -56,15 +56,18 @@ services:
       # as memory allows). Per worker: MAX_CONCURRENT_REQUESTS run at once, MAX_QUEUED_REQUESTS wait at most
       # QUEUE_TIMEOUT_S seconds, the rest get "busy, retry" at once instead of piling up.
       API_WORKERS: ${API_WORKERS:-}
+      # Streamlit processes (1-4) on 8501-8504, empty = automatic (one per CPU as memory allows, ~250 MB each).
+      UI_PROCESSES: ${UI_PROCESSES:-}
       MAX_CONCURRENT_REQUESTS: ${MAX_CONCURRENT_REQUESTS:-8}
       MAX_QUEUED_REQUESTS: ${MAX_QUEUED_REQUESTS:-200}
       QUEUE_TIMEOUT_S: ${QUEUE_TIMEOUT_S:-10}
+      RESPONSE_CACHE_MB: ${RESPONSE_CACHE_MB:-64}
       TZ: Asia/Dhaka
     volumes:
       - ./data:/data                 # SQLite database + seed file (owned by uid 1000, the container user)
       - model_artifacts:/artifacts   # trained AI model
     # Reached through the proxy below; not published on the host.
-    expose: ["8501"]
+    expose: ["8501", "8502", "8503", "8504"]
     security_opt: ["no-new-privileges:true"]   # no privilege gain through setuid binaries
     cap_drop: [ALL]                             # runs as uid 1000 and needs no Linux capabilities
     restart: unless-stopped          # comes back after a crash and after the VM reboots
@@ -79,7 +82,7 @@ services:
     container_name: dse-proxy
     depends_on: [portal]
     environment:
-      PORTAL_UPSTREAM: portal:8501
+      PORTAL_HOST: portal
       PROXY_RATE_PER_IP: ${PROXY_RATE_PER_IP:-20}       # requests per second per visitor IP
       PROXY_BURST_PER_IP: ${PROXY_BURST_PER_IP:-60}
       PROXY_CONN_PER_IP: ${PROXY_CONN_PER_IP:-30}       # open connections per IP (several tabs, offices behind one NAT)
