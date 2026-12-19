@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from importlib import resources
 from pathlib import Path
@@ -23,6 +24,9 @@ ADDED_COLUMNS = {
 }
 
 
+# Memory-mapped reads (bytes; 0 = off, the default). Mapping and unmapping on every short-lived connection costs more
+# than it saves when many threads open connections at once, so it is only worth it for long-lived connections.
+MMAP_BYTES = int(os.getenv("SQLITE_MMAP_BYTES", "0"))
 BUSY_TIMEOUT_MS = 30_000  # a writer waits up to 30 s for another writer instead of failing with "database is locked"
 
 
@@ -31,7 +35,7 @@ def get_connection(path: str | Path, read_only: bool = False) -> sqlite3.Connect
 
     WAL lets any number of readers run alongside the one writer. `read_only` (every GET request) adds
     PRAGMA query_only, so a request handler that tried to write would fail loudly instead of queueing for the write lock.
-    The memory map lets the worker processes share the database pages the OS has cached instead of copying them."""
+    """
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, check_same_thread=False)
@@ -41,7 +45,7 @@ def get_connection(path: str | Path, read_only: bool = False) -> sqlite3.Connect
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA temp_store = MEMORY")
-    conn.execute("PRAGMA mmap_size = 268435456")  # 256 MB
+    conn.execute(f"PRAGMA mmap_size = {MMAP_BYTES}")
     if read_only:
         conn.execute("PRAGMA query_only = ON")
     return conn

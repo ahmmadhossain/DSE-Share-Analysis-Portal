@@ -56,7 +56,7 @@ services:
       # as memory allows). Per worker: MAX_CONCURRENT_REQUESTS run at once, MAX_QUEUED_REQUESTS wait at most
       # QUEUE_TIMEOUT_S seconds, the rest get "busy, retry" at once instead of piling up.
       API_WORKERS: ${API_WORKERS:-}
-      MAX_CONCURRENT_REQUESTS: ${MAX_CONCURRENT_REQUESTS:-32}
+      MAX_CONCURRENT_REQUESTS: ${MAX_CONCURRENT_REQUESTS:-8}
       MAX_QUEUED_REQUESTS: ${MAX_QUEUED_REQUESTS:-200}
       QUEUE_TIMEOUT_S: ${QUEUE_TIMEOUT_S:-10}
       TZ: Asia/Dhaka
@@ -86,6 +86,7 @@ services:
       PROXY_MAX_SESSIONS: ${PROXY_MAX_SESSIONS:-600}    # live sessions (open tabs) before new ones are turned away
       NGINX_ENVSUBST_FILTER: "^(PORTAL_|PROXY_)"
     volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./deploy/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./deploy/nginx/busy.html:/usr/share/nginx/html/busy.html:ro
     ports: ["${FRONTEND_PORT:-8501}:8080"]

@@ -48,13 +48,25 @@ def upsert_ohlcv(conn: sqlite3.Connection, bars: Iterable[Bar]) -> tuple[int, in
     return written, rejected
 
 
+OHLCV_COLUMNS = ["datetime", "open", "high", "low", "close", "volume", "source"]
+_PRICE_COLUMNS = {c: "float64" for c in ("open", "high", "low", "close", "volume")}
+
+
 def fetch_ohlcv(conn: sqlite3.Connection, symbol: str, timeframe: str) -> pd.DataFrame:
-    df = pd.read_sql_query(
-        "SELECT datetime, open, high, low, close, volume, source FROM ohlcv WHERE symbol=? AND timeframe=? ORDER BY datetime",
-        conn,
-        params=(symbol, timeframe),
-    )
-    return df
+    """All bars of one share and timeframe, oldest first.
+
+    SQLite packs the rows into one JSON array, so Python fetches a single row instead of ~6,000. Python's sqlite3
+    releases the GIL around every row it steps through; with many request threads busy, each of those releases had to
+    wait for the GIL again, and reading one share's history took seconds instead of milliseconds."""
+    raw = conn.execute(
+        """SELECT json_group_array(json_array(datetime, open, high, low, close, volume, source)) FROM
+           (SELECT datetime, open, high, low, close, volume, source FROM ohlcv WHERE symbol=? AND timeframe=? ORDER BY datetime)""",
+        (symbol, timeframe),
+    ).fetchone()[0]
+    rows = json.loads(raw)
+    if not rows:
+        return pd.DataFrame(columns=OHLCV_COLUMNS)
+    return pd.DataFrame(rows, columns=OHLCV_COLUMNS).astype(_PRICE_COLUMNS)
 
 
 def list_tickers(conn: sqlite3.Connection, include_inactive: bool = False, tradable_only: bool = False) -> list[dict]:
