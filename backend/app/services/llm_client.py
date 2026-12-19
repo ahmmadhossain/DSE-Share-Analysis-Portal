@@ -248,11 +248,52 @@ class ModelRouter:
         raise last or LLMError("no model configured")
 
 
+PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_price",
+        "description": "Latest close price of a DSE share",
+        "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]},
+    },
+}
+
+
+def probe_model(base: OpenAICompatibleClient, model: str, max_tokens: int = 1500) -> str | None:
+    """A quick live check before an auto-picked model is used: one tool call and one JSON answer, each within a normal
+    token budget. Returns None when both work, else the reason. Costs a fraction of a cent."""
+    try:
+        r = base.chat(
+            [{"role": "user", "content": "Use the get_price tool to look up the price of the share GP."}],
+            [PROBE_TOOL],
+            max_tokens,
+            model=model,
+        )
+        if not any(c.name == "get_price" and str(c.arguments.get("symbol", "")).upper() == "GP" for c in r.tool_calls):
+            return f"no get_price tool call (finish_reason {r.finish_reason})"
+        r = base.chat(
+            [{"role": "user", "content": 'Reply with only this JSON object and nothing else: {"ok": true}'}],
+            max_tokens=max_tokens,
+            model=model,
+        )
+        text = (r.content or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        try:
+            if json.loads(text) != {"ok": True}:
+                return "wrong JSON answer"
+        except ValueError:
+            return f"no JSON answer (finish_reason {r.finish_reason}, {len(text)} characters)"
+    except LLMError as exc:
+        return str(exc)[:150]
+    return None
+
+
 def from_settings(settings) -> ModelRouter | None:
     """The configured client, or None when LLM_API_KEY, LLM_BASE_URL or LLM_MODEL is empty (the feature is optional)."""
     if not (settings.LLM_API_KEY and settings.LLM_BASE_URL and settings.LLM_MODEL):
         return None
     base = OpenAICompatibleClient(settings.LLM_BASE_URL, settings.LLM_API_KEY, settings.LLM_MODEL, timeout=settings.LLM_TIMEOUT_S)
     names = [settings.LLM_MODEL, settings.LLM_RESEARCH_MODEL, *settings.LLM_FALLBACK_MODELS]
-    picker = popular_model.from_settings(settings) if any(popular_model.is_auto(n) for n in names) else None
+    picker = None
+    if any(popular_model.is_auto(n) for n in names):
+        checker = OpenAICompatibleClient(settings.LLM_BASE_URL, settings.LLM_API_KEY, "", timeout=60, retries=1)
+        picker = popular_model.from_settings(settings, probe=lambda m: probe_model(checker, m))
     return ModelRouter(base, settings.LLM_MODEL, settings.LLM_RESEARCH_MODEL, settings.LLM_FALLBACK_MODELS, picker=picker)

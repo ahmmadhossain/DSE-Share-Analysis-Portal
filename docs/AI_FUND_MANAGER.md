@@ -86,13 +86,22 @@ works. `LLM_BASE_URL`, `LLM_MODEL`, `LLM_RESEARCH_MODEL`, `LLM_FALLBACK_MODELS` 
 
 - `LLM_RESEARCH_MODEL` (default `auto`) does the tool calls. It cannot file the report.
 - `LLM_MODEL` (default `auto`) writes the report from everything the research found.
-- `auto` (or `popular`) means the provider's most popular model. Once a day (`LLM_POPULAR_MODEL_REFRESH_H`) the backend
-  reads the public rankings page `LLM_POPULAR_MODEL_URL` (default: Cheaper Inference's model rankings, ranked by token
-  volume over `LLM_POPULAR_MODEL_PERIOD`, `24h`), takes the model ranked first, and uses it only if the key's own
-  `GET <LLM_BASE_URL>/models` lists it. The pick is cached in `popular_model.json` next to the database. If the page
-  cannot be read, its format changes or the model is not available to the key, the last good pick is kept, else
-  `LLM_POPULAR_MODEL_FALLBACK` (default `deepseek-v4.1-flash-1214`). `GET /api/v1/fund-manager/status` shows the model in
-  use under `popular_model`. Set a fixed model id instead of `auto` to switch this off.
+- `auto` (or `popular`) means the backend picks the model itself, once a day (`LLM_POPULAR_MODEL_REFRESH_H`), by
+  `LLM_AUTO_STRATEGY`:
+  - `cheap_efficient` (default): from the `LLM_AUTO_TOP_N` (10) most used models on the public rankings page
+    `LLM_POPULAR_MODEL_URL` (token volume over `LLM_POPULAR_MODEL_PERIOD`, `24h`), the cheapest by the public catalog
+    `LLM_MODEL_CATALOG_URL` (blended price: 3 parts input to 1 part output). Popularity is the quality filter. Models that
+    are free (no guaranteed capacity), due to be retired, lack tool use or structured output, or have less than
+    `LLM_AUTO_MIN_CONTEXT` (128,000) tokens of context are skipped.
+  - `popular`: the most used model.
+
+  Either way a candidate is used only if the key's own `GET <LLM_BASE_URL>/models` lists it and it passes a live check:
+  one tool call and one JSON answer, each within 1,500 tokens (a fraction of a cent). The check rejects models that spend
+  the whole budget on hidden reasoning and answer nothing. Up to `LLM_AUTO_MAX_PROBES` (3) candidates are checked. The
+  pick is cached in `popular_model.json` next to the database. If nothing passes, or the page, catalog or model list
+  cannot be read, the last good pick is kept, else `LLM_POPULAR_MODEL_FALLBACK` (default `deepseek-v4.1-flash-1214`).
+  `GET /api/v1/fund-manager/status` shows the pick, its price and rank, and why other models were skipped, under
+  `popular_model`. Set a fixed model id instead of `auto` to switch this off.
 - If a model is not allowed for the key (403/404) or keeps failing, the next one is used: research falls back to
   `LLM_MODEL`, then to `LLM_FALLBACK_MODELS` in order. A wrong key (401) stops the run with a clear error.
 - `*-batch` model ids only work through a provider's asynchronous batch API, so they cannot serve an interactive run.
@@ -120,7 +129,7 @@ below the position limit because breadth was narrow, and said which checks they 
 sound but shallower reports, with smaller allocations and less discussion of risk. `claude-fable-5.2-fast` costs about
 2.5 times as much per token as `claude-opus-5` and passed the $0.60 cap before filing a report, so it is not used.
 
-**Default (since 2026-12-19):** `auto`, the provider's most popular model, with `deepseek-v4.1-flash-1214` as the
+**Default (since 2026-12-19):** `auto` with the `cheap_efficient` rule, with `deepseek-v4.1-flash-1214` as the
 fallback; the benchmark above predates it. To pin the benchmarked setup instead, set `LLM_RESEARCH_MODEL=claude-haiku-5.5`
 and `LLM_MODEL=claude-opus-5` (about $0.17 per run). Re-run the benchmark when the provider adds models or changes prices:
 

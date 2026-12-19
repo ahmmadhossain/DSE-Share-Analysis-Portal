@@ -48,6 +48,11 @@ services:
       LLM_MODEL: ${LLM_MODEL:-auto}
       LLM_RESEARCH_MODEL: ${LLM_RESEARCH_MODEL:-auto}
       LLM_FALLBACK_MODELS: ${LLM_FALLBACK_MODELS:-deepseek-v4.1-flash-1214}
+      LLM_AUTO_STRATEGY: ${LLM_AUTO_STRATEGY:-cheap_efficient}
+      LLM_AUTO_TOP_N: ${LLM_AUTO_TOP_N:-10}
+      LLM_AUTO_MAX_PROBES: ${LLM_AUTO_MAX_PROBES:-3}
+      LLM_AUTO_MIN_CONTEXT: ${LLM_AUTO_MIN_CONTEXT:-128000}
+      LLM_MODEL_CATALOG_URL: ${LLM_MODEL_CATALOG_URL:-https://api.cheaperinference.com/public/models}
       LLM_POPULAR_MODEL_URL: ${LLM_POPULAR_MODEL_URL:-https://www.cheaperinference.com/model-rankings?type=text}
       LLM_POPULAR_MODEL_PERIOD: ${LLM_POPULAR_MODEL_PERIOD:-24h}
       LLM_POPULAR_MODEL_REFRESH_H: ${LLM_POPULAR_MODEL_REFRESH_H:-24}
