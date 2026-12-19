@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import os
 import threading
 import time
 import uuid
@@ -13,9 +14,11 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from dse_core import proc_lock
 from dse_core.db import get_connection, init_db
 
-from . import settings
+from . import http_cache, settings
+from .load_shedding import LoadShedder
 from .routers import chart as chart_routes
 from .routers import fund_manager as fund_manager_routes
 from .routers import market as market_routes
@@ -30,9 +33,10 @@ from .routers.api import router
 from .services import analysis, data_summary, dse_csv, fund_manager, fund_manager_store, llm_client, price_board, updater
 from .services.dse_archive import DSEArchiveClient
 from .services.dse_company import DSECompanyClient
-from .services.ml_client import ModelClient
+from .services.ml_client import LocalModelClient, ModelClient
 from .services.ranking import config as ranking_config
 from .services.ranking.jobs import RankingJob
+from .services.result_cache import CacheBusy
 from .services.scheduler import DailyUpdater, NewsUpdater
 from .services.stockchartbd import StockChartBDClient
 
@@ -105,12 +109,21 @@ def warm_views_in_background() -> None:
     threading.Thread(target=job, name="warm-view-cache", daemon=True).start()
 
 
-def warm_cache(app: FastAPI, then_fund_manager: bool = False) -> None:
+def warm_cache(app: FastAPI, then_fund_manager: bool = False, only_if_missing: bool = False) -> None:
+    """Precompute the full-market signal scan in the background and store it (signals, indicators and the shared
+    signal_scans row), so visitors never trigger a ~400-share scan. `only_if_missing`: skip when the scan for the
+    current data is already stored (start-up after a restart)."""
+
     def job():
         conn = get_connection(settings.DB_PATH)
         try:
+            if only_if_missing and analysis.has_stored_scan(conn, app.state.model.predict, analysis.get_config()):
+                log.info("signal scan for the current data already stored")
+                return
             t0 = time.perf_counter()
-            sigs, skipped = analysis.scan(conn, None, app.state.model.predict, settings.DEFAULT_CAPITAL, analysis.get_config())
+            sigs, skipped = analysis.scan(
+                conn, None, app.state.model.predict, settings.DEFAULT_CAPITAL, analysis.get_config(), persist=True
+            )
             log.info("signal cache warmed: %s signals, %s skipped in %.0fs", len(sigs), len(skipped), time.perf_counter() - t0)
             warm_views(conn)
             if then_fund_manager:
@@ -173,17 +186,30 @@ def after_update(app: FastAPI, auto_fm: bool) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    prepare_database()
-    app.state.model = ModelClient(settings.MODEL_URL, api_key=settings.API_KEY)
+    # Several API worker processes (API_WORKERS) may start together: one at a time creates or migrates the schema and
+    # imports the seed file, and exactly one, the "job leader", runs the background jobs (DSE update, signal scan,
+    # ranking, news, model bootstrap). Every worker serves requests.
+    init_lock = proc_lock.for_database(settings.DB_PATH, "init")
+    init_lock.acquire()
+    try:
+        prepare_database()
+    finally:
+        init_lock.release()
+    app.state.jobs_lock = proc_lock.for_database(settings.DB_PATH, "jobs")
+    leader = app.state.jobs_lock.try_acquire()
+    log.info("worker pid %s: %s", os.getpid(), "runs the background jobs" if leader else "serves requests only")
+    # Embedded model: call it in-process rather than over HTTP into our own thread pool.
+    app.state.model = LocalModelClient() if settings.EMBED_MODEL_SERVICE else ModelClient(settings.MODEL_URL, api_key=settings.API_KEY)
     app.state.source = StockChartBDClient(settings.STOCKCHARTBD_URL, settings.STOCKCHARTBD_HOURLY_BUDGET)
     app.state.dse_client_factory = lambda: DSEArchiveClient(settings.DSE_BASE_URL)
     app.state.llm_client = make_llm_client()
     auto_fm = settings.FUND_MANAGER_AUTO_RUN and app.state.llm_client is not None
-    conn = get_connection(settings.DB_PATH)
-    try:
-        fund_manager_store.fail_stale_runs(conn)
-    finally:
-        conn.close()
+    if leader:  # runs still marked running were cut off by the last shutdown
+        conn = get_connection(settings.DB_PATH)
+        try:
+            fund_manager_store.fail_stale_runs(conn)
+        finally:
+            conn.close()
     app.state.ranking_job = RankingJob(settings.DB_PATH) if ranking_config.RANK_AUTO else None
     if app.state.ranking_job and auto_fm:  # also covers updates made outside the scheduler and a missed day at start-up
         app.state.ranking_job.after_cycle = lambda: run_fund_manager(app)
@@ -192,8 +218,9 @@ async def lifespan(app: FastAPI):
         app.state.scheduler = DailyUpdater(
             settings.DB_PATH, app.state.dse_client_factory, settings.AUTO_UPDATE_TIME, on_success=lambda: after_update(app, auto_fm)
         )
-        app.state.scheduler.start()
-    if app.state.ranking_job:
+        if leader:
+            app.state.scheduler.start()
+    if app.state.ranking_job and leader:
         app.state.ranking_job.start()
     app.state.news_client_factory = lambda: DSECompanyClient(settings.DSE_BASE_URL, gap_s=settings.NEWS_REQUEST_GAP_S)
     app.state.news_scheduler = None
@@ -201,14 +228,22 @@ async def lifespan(app: FastAPI):
         app.state.news_scheduler = NewsUpdater(
             settings.DB_PATH, app.state.news_client_factory, settings.NEWS_POLL_MINUTES, settings.NEWS_REFRESH_TIME, settings.NEWS_SYMBOLS
         )
-        app.state.news_scheduler.start()
-    warm_views_in_background()
-    if settings.EMBED_MODEL_SERVICE:
+        if leader:
+            app.state.news_scheduler.start()
+    # A manual "Refresh DSE data" (any worker) precomputes the new signals like the scheduled update does.
+    app.state.after_manual_update = (lambda: warm_cache(app)) if settings.WARM_SIGNAL_CACHE else None
+    if leader and settings.WARM_SIGNAL_CACHE:
+        warm_cache(app, only_if_missing=True)  # also warms the views
+    else:
+        warm_views_in_background()
+    if settings.EMBED_MODEL_SERVICE and leader:
         threading.Thread(target=bootstrap_embedded_model, name="model-bootstrap", daemon=True).start()
     yield
-    for job in (app.state.scheduler, app.state.news_scheduler, app.state.ranking_job):
-        if job:
-            job.stop()
+    if leader:
+        for job in (app.state.scheduler, app.state.news_scheduler, app.state.ranking_job):
+            if job:
+                job.stop()
+        app.state.jobs_lock.release()
 
 
 def bootstrap_embedded_model() -> None:
@@ -245,6 +280,12 @@ if settings.EMBED_MODEL_SERVICE:
     app.mount("/_model", model_api)
 
 
+@app.middleware("http")
+async def response_cache(request: Request, call_next):
+    """Registered first, so it runs innermost: after the API key check, inside the access log and load shedding."""
+    return await http_cache.serve(request, call_next)
+
+
 # Reachable without the key: the container health check and the API docs (they hold no data).
 OPEN_PATHS = frozenset({"/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 
@@ -274,9 +315,33 @@ async def access_log(request: Request, call_next):
     return response
 
 
+# Load shedding per worker process (app/load_shedding.py). Registered last, so it runs first: a shed request costs
+# almost nothing. /health stays exempt so the container health check never fails because the portal is busy.
+shedder = LoadShedder(
+    settings.MAX_CONCURRENT_REQUESTS, settings.MAX_QUEUED_REQUESTS, settings.QUEUE_TIMEOUT_S, exempt=frozenset({"/health"})
+)
+app.middleware("http")(shedder)
+
+
+@app.exception_handler(CacheBusy)
+async def cache_busy(request: Request, exc: CacheBusy):
+    """A long computation (the first full-market scan after new data) is already running for another visitor."""
+    return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": "15"})
+
+
 @app.get("/health", tags=["ops"])
 def health(request: Request):
-    return {"status": "ok", "model": request.app.state.model.health()}
+    return {
+        "status": "ok",
+        "model": request.app.state.model.health(),
+        "worker": {
+            "pid": os.getpid(),
+            "job_leader": app.state.jobs_lock.held if hasattr(app.state, "jobs_lock") else None,
+            "requests": shedder.stats(),
+            "analysis_cache": analysis.RESPONSES.stats(),
+            "response_cache": http_cache.CACHE.stats(),
+        },
+    }
 
 
 app.include_router(router)

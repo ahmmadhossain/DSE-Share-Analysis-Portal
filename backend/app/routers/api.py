@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tempfile
@@ -71,13 +72,16 @@ class UpdateRequest(BaseModel):
     start_date: date | None = Field(None, description="Override the start (default: a few days before the last stored date)")
 
 
-def _run_update(db_path: str, factory, req: UpdateRequest) -> None:
+def _run_update(db_path: str, factory, req: UpdateRequest, after_update=None) -> None:
     conn = get_connection(db_path)
     try:
         res = updater.update_to_date(conn, factory(), end=req.end_date, start=req.start_date, actor="user")
         if res.get("status") == "ok" and res.get("rows_written"):
             analysis.clear_signal_cache()
         if res.get("status") == "ok":
+            if after_update:  # precompute the signal scan and warm the views, as after a scheduled update
+                after_update()
+                return
             try:  # the first page load and price board visit after an update are then instant
                 data_summary.warm(conn)
                 price_board.warm(conn)
@@ -94,11 +98,12 @@ def _run_update(db_path: str, factory, req: UpdateRequest) -> None:
     summary="Fetch new DSE daily bars up to today (runs in the background; poll /data/status)",
 )
 def data_update(request: Request, req: UpdateRequest | None = None):
-    if updater.status()["running"]:
+    if updater.status(settings.DB_PATH)["running"]:
         return {"status": "busy", "message": "an update is already running"}
     req = req or UpdateRequest()
+    after = getattr(request.app.state, "after_manual_update", None)
     threading.Thread(
-        target=_run_update, args=(settings.DB_PATH, request.app.state.dse_client_factory, req), name="dse-update", daemon=True
+        target=_run_update, args=(settings.DB_PATH, request.app.state.dse_client_factory, req, after), name="dse-update", daemon=True
     ).start()
     return {"status": "started", "message": "update started; poll GET /api/v1/data/status"}
 
@@ -233,7 +238,7 @@ def ohlcv(
     adjusted: bool = ADJUSTED,
     conn=Depends(get_conn),
 ):
-    df = repo.fetch_ohlcv(conn, symbol, timeframe).tail(limit)
+    df = analysis.fetch_bars(conn, symbol, timeframe).tail(limit)
     if df.empty:
         raise HTTPException(404, f"no {timeframe} bars for {symbol}")
     if not adjusted:
@@ -251,13 +256,31 @@ def analyse(
     conn=Depends(get_conn),
     model: ModelClient = Depends(get_model),
 ):
+    cfg = get_config()
+
+    def compute():
+        result = analysis.run_analysis(conn, symbol, model.predict, capital, cfg, persist=False)
+        return analysis.to_response(symbol, result, timeframe, limit, None if adjusted else adjustments.load(conn, symbol))
+
+    # Same share, settings and data version: the same answer, computed once (see services/result_cache.py).
+    key = (
+        "analysis",
+        symbol,
+        timeframe,
+        limit,
+        round(capital, 2),
+        adjusted,
+        analysis.data_key(conn),
+        analysis.cfg_key(cfg),
+        cfg.get("portfolio") and json.dumps(cfg["portfolio"], sort_keys=True),
+        analysis.model_key(model.predict),
+    )
     try:
-        result = analysis.run_analysis(conn, symbol, model.predict, capital, get_config())
+        return analysis.RESPONSES.get_or_compute(key, compute)
     except analysis.UnknownSymbol:
         raise HTTPException(404, f"unknown symbol {symbol}")
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    return analysis.to_response(symbol, result, timeframe, limit, None if adjusted else adjustments.load(conn, symbol))
 
 
 @router.get("/signals", tags=["analysis"])

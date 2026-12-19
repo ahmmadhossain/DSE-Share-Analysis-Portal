@@ -22,7 +22,9 @@
 
 ## Load test
 
-**Not run yet.** The load-test script is in `loadtest/run_loadtest.py` and needs the stack running:
+Measured capacity (5 to 500 simultaneous visitors, before and after the performance work) is in
+[PERFORMANCE.md](PERFORMANCE.md), with `loadtest/capacity_test.py`. The older single-mix script is still in
+`loadtest/run_loadtest.py` and needs the stack running:
 ```bash
 docker compose up --build -d
 python loadtest/run_loadtest.py --url http://localhost:8000 --users 10 --duration 30

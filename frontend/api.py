@@ -1,9 +1,11 @@
 """Thin client for the backend API with friendly errors (used by every page)."""
 
 import os
+import time
 
 import requests
 import streamlit as st
+from requests.adapters import HTTPAdapter
 
 BASE = os.getenv("API_URL", "http://backend:8000").rstrip("/")
 # Sent with every request when the backend requires it (API_KEY on the backend; see SECURITY.md).
@@ -14,13 +16,38 @@ class ApiError(Exception):
     pass
 
 
+@st.cache_resource
+def _session() -> requests.Session:
+    """One pooled HTTP session for every visitor's script run: reuses connections to the backend instead of opening a
+    new TCP connection per call (urllib3's pool is thread-safe)."""
+    s = requests.Session()
+    adapter = HTTPAdapter(pool_connections=4, pool_maxsize=64)
+    s.mount("http://", adapter)
+    s.mount("https://", adapter)
+    return s
+
+
+BUSY_RETRY_MAX_S = 3.0  # a GET answered "busy" (503) is retried once after the backend's Retry-After, at most this long
+
+
 def call(method: str, path: str, timeout: int = 120, **kwargs):
-    try:
-        r = requests.request(method, BASE + path, timeout=timeout, headers=HEADERS, **kwargs)
-    except requests.ConnectionError:
-        raise ApiError("The backend is not reachable. Check that the services are running.")
-    except requests.Timeout:
-        raise ApiError("The backend took too long to respond. Try again in a moment.")
+    for attempt in (1, 2):
+        try:
+            r = _session().request(method, BASE + path, timeout=timeout, headers=HEADERS, **kwargs)
+        except requests.ConnectionError:
+            raise ApiError("The backend is not reachable. Check that the services are running.")
+        except requests.Timeout:
+            raise ApiError("The backend took too long to respond. Try again in a moment.")
+        if r.status_code == 503 and method == "GET" and attempt == 1:
+            try:
+                wait = float(r.headers.get("Retry-After", "1"))
+            except ValueError:
+                wait = 1.0
+            time.sleep(min(max(wait, 0.5), BUSY_RETRY_MAX_S))
+            continue
+        break
+    if r.status_code == 503:
+        raise ApiError("The portal is very busy right now. Please try again in a few seconds.")
     if r.status_code >= 400:
         try:
             detail = r.json().get("detail", r.text)
@@ -41,11 +68,45 @@ def guard(fn, *args, **kwargs):
         return None
 
 
-def data_status():
+def data_status(fresh: bool = False):
+    """How current the stored data is. Every page's sidebar asks, so the answer is shared by all visitors for a few
+    seconds; `fresh` (the Data page, which follows an update's progress) always asks the backend."""
+    if fresh:
+        return _data_status()
+    return _shared_data_status()
+
+
+def _data_status():
     try:
         return call("GET", "/api/v1/data/status", timeout=15)
     except ApiError:
         return None
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def _shared_data_status():
+    return _data_status()
+
+
+@st.cache_data(ttl=600, max_entries=256, show_spinner=False)
+def _cached_get(path: str, params: tuple, data_key: tuple, timeout: int):
+    return call("GET", path, params=list(params) or None, timeout=timeout)
+
+
+def market_get(path: str, params: dict | None = None, timeout: int = 120):
+    """GET a market-wide answer (overview, sectors, price board...) that is the same for every visitor: one backend
+    call per parameter set and data version, shared by all sessions. Errors are shown, not cached. Returns None on
+    failure, like guard()."""
+    key = _data_key(_shared_data_status())
+    flat = []
+    for k, v in sorted((params or {}).items()):
+        if v is None:
+            continue
+        for item in v if isinstance(v, (list, tuple)) else [v]:
+            flat.append((k, item))
+    if key is None:
+        return guard(call, "GET", path, params=flat or None, timeout=timeout)
+    return guard(_cached_get, path, tuple(flat), key, timeout)
 
 
 def refresh_sidebar():

@@ -56,3 +56,50 @@ class ModelClient:
     def train(self) -> dict:
         self._down_until = 0.0
         return self._request("POST", "/train", {}, timeout=1800)  # full DSE universe: a few minutes
+
+    def version(self) -> None:
+        """Unknown over HTTP: callers clear their caches after POST /model/train instead."""
+        return None
+
+
+class LocalModelClient:
+    """Embedded mode (EMBED_MODEL_SERVICE=true, the all-in-one image): the same interface as ModelClient, but the
+    model is called in this process. An HTTP call back into the API's own thread pool cost a round trip per share and,
+    under load, timed out behind queued visitor requests, silently dropping the AI part of the signals."""
+
+    def __init__(self):
+        from model_app import main as model_main  # optional dependency, present in the all-in-one image
+
+        self._m = model_main
+
+    def predict(self, features: dict) -> dict | None:
+        p = self._m.predictor
+        if not p.loaded:
+            return None
+        try:
+            return p.predict(features)
+        except (ValueError, RuntimeError) as exc:
+            log.warning("model predict failed, using rule-based confidence only: %s", exc)
+            return None
+
+    def version(self):
+        artifact = self._m.predictor.artifact if self._m.predictor.loaded else None
+        return artifact.get("version") if artifact else None
+
+    def health(self) -> dict:
+        return {"reachable": True, "status": "ok", "model_loaded": self._m.predictor.loaded}
+
+    def info(self) -> dict:
+        m = self._m.predictor.metrics()
+        if m is None:
+            raise ModelServiceError("404: model not trained yet")
+        return m
+
+    def train(self) -> dict:
+        try:
+            return self._m.retrain()
+        except Exception as exc:  # HTTPException(409/422) from the model app
+            code = getattr(exc, "status_code", None)
+            if code is None:
+                raise
+            raise ModelServiceError(f"{code}: {getattr(exc, 'detail', exc)}") from exc
