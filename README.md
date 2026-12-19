@@ -435,6 +435,7 @@ The market tools above use only the portal's own DSE daily data. Not built yet:
 | [docs/AI_FUND_MANAGER.md](docs/AI_FUND_MANAGER.md) | AI fund manager: tools, checks, limits, track record and the model benchmark |
 | [docs/RANKING_MODEL.md](docs/RANKING_MODEL.md) | Top 10 ranking model: features, walk-forward backtest, upgrade rule, honest results |
 | [docs/SYSTEM_REQUIREMENTS.md](docs/SYSTEM_REQUIREMENTS.md) | Resource estimates and load test |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Capacity for hundreds of visitors: caching, workers, load shedding, proxy, measured numbers |
 | [SECURITY.md](SECURITY.md) | Security review, checklist, hardening steps and how to report a problem |
 | [ai_usage.md](ai_usage.md) | Disclosure of AI assistance |
 

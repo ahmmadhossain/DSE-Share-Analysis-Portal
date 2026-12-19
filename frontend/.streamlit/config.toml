@@ -33,5 +33,13 @@ backgroundColor = "#121B18"
 
 [server]
 headless = true
+# No file watcher in a running portal: it only serves code changes during development and costs path checks per run.
+fileWatcherType = "none"
 # MB. The full historical dse_data.csv is ~90 MB; keep in step with the backend's MAX_UPLOAD_BYTES (300 MB).
 maxUploadSize = 300
+
+[runner]
+# Streamlit runs a full garbage collection after every page run by default. With many visitors that pass held the
+# interpreter for most of the process's time (measured: ~65% of the CPU samples at 30 sessions); Python's own
+# incremental collector keeps memory in check without it.
+postScriptGC = false
