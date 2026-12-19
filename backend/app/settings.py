@@ -58,7 +58,15 @@ LLM_MODEL = os.getenv("LLM_MODEL", "auto").strip()  # writes the final report
 LLM_RESEARCH_MODEL = os.getenv("LLM_RESEARCH_MODEL", "auto").strip()
 # Comma-separated models tried in order when the chosen one is not allowed for the key or keeps failing
 LLM_FALLBACK_MODELS = [m.strip() for m in os.getenv("LLM_FALLBACK_MODELS", "deepseek-v4.1-flash-1214").split(",") if m.strip()]
-# Where "auto" finds the most popular model: a public rankings page ranked by token volume (24h, 7d or 30d)
+# How "auto" picks: "popular" (the most used model) or "cheap_efficient" (the cheapest of the LLM_AUTO_TOP_N most used
+# models with tool use, structured output and LLM_AUTO_MIN_CONTEXT tokens of context). Either way the model must be
+# listed for the key and pass a quick live tool-call and JSON check (at most LLM_AUTO_MAX_PROBES models are checked).
+LLM_AUTO_STRATEGY = os.getenv("LLM_AUTO_STRATEGY", "cheap_efficient").strip().lower()
+LLM_AUTO_TOP_N = int(os.getenv("LLM_AUTO_TOP_N", "10"))
+LLM_AUTO_MAX_PROBES = int(os.getenv("LLM_AUTO_MAX_PROBES", "3"))
+LLM_AUTO_MIN_CONTEXT = int(os.getenv("LLM_AUTO_MIN_CONTEXT", "128000"))
+LLM_MODEL_CATALOG_URL = os.getenv("LLM_MODEL_CATALOG_URL", "https://api.cheaperinference.com/public/models").strip()
+# Where "auto" finds the most used models: a public rankings page ranked by token volume (24h, 7d or 30d)
 LLM_POPULAR_MODEL_URL = os.getenv("LLM_POPULAR_MODEL_URL", "https://www.cheaperinference.com/model-rankings?type=text").strip()
 LLM_POPULAR_MODEL_PERIOD = os.getenv("LLM_POPULAR_MODEL_PERIOD", "24h").strip()
 LLM_POPULAR_MODEL_REFRESH_H = float(os.getenv("LLM_POPULAR_MODEL_REFRESH_H", "24"))

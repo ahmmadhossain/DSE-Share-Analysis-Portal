@@ -119,3 +119,90 @@ class RouterTest(unittest.TestCase):
     def test_without_a_picker_auto_is_left_alone(self):
         base = OpenAICompatibleClient("https://llm.example.com/v1", FAKE_KEY, "m", retries=0)
         self.assertEqual(ModelRouter(base, "fixed", "", ["b"]).chain("final"), ["fixed", "b"])
+
+
+def entry(inp, out, **kw):
+    return {
+        "model_type": "text",
+        "input_per_million": str(inp),
+        "output_per_million": str(out),
+        "context_length": 1_000_000,
+        "features": ["tool-use", "structured-output"],
+        **kw,
+    }
+
+
+class CheapEfficientTest(unittest.TestCase):
+    CATALOG = {
+        "popular-pricey": entry(1.0, 5.0),
+        "mid": entry(0.06, 0.2),
+        "cheapest": entry(0.02, 0.14),
+        "free-one": entry(0, 0, is_free=True),
+        "no-tools": entry(0.01, 0.01, features=["structured-output"]),
+        "short": entry(0.01, 0.01, context_length=32_000),
+        "outside-top-n": entry(0.001, 0.001),
+    }
+    RANKING = ["popular-pricey", "mid", "free-one", "no-tools", "short", "cheapest", "outside-top-n"]
+
+    def picker(self, probe=None, available=None, **kw):
+        p = Picker(self.RANKING, available or set(self.CATALOG), strategy="cheap_efficient", top_n=6, probe=probe, **kw)
+        p.fetch_catalog = lambda: self.CATALOG
+        return p
+
+    def test_picks_the_cheapest_eligible_popular_model(self):
+        p = self.picker()
+        self.assertEqual(p.current(), "cheapest")
+        info = p.info()
+        self.assertEqual((info["strategy"], info["pick"]["rank"], info["pick"]["price_per_m"]), ("cheap_efficient", 6, 0.05))
+        self.assertTrue(any(s.startswith("free-one: free") for s in info["skipped"]))
+        self.assertTrue(any(s.startswith("no-tools: no tool-use") for s in info["skipped"]))
+        self.assertTrue(any(s.startswith("short: context") for s in info["skipped"]))
+
+    def test_a_model_that_fails_the_live_check_is_skipped(self):
+        checked = []
+
+        def probe(m):
+            checked.append(m)
+            return "no JSON answer (finish_reason length, 0 characters)" if m == "cheapest" else None
+
+        p = self.picker(probe)
+        self.assertEqual(p.current(), "mid")
+        self.assertEqual(checked, ["cheapest", "mid"])
+        self.assertIn("failed the live check", " ".join(p.info()["skipped"]))
+
+    def test_falls_back_when_nothing_passes(self):
+        p = self.picker(lambda m: "broken", max_probes=2)
+        self.assertEqual(p.current(), "static-model")
+        self.assertIn("no candidate passed", p.info()["last_error"])
+
+    def test_only_models_the_key_lists(self):
+        self.assertEqual(self.picker(available={"popular-pricey", "mid"}).current(), "mid")
+
+    def test_popular_strategy_also_runs_the_live_check(self):
+        p = Picker(["first", "second"], {"first", "second"}, probe=lambda m: "empty" if m == "first" else None)
+        self.assertEqual(p.current(), "second")
+
+
+class ProbeTest(unittest.TestCase):
+    def test_probe_needs_a_tool_call_and_json(self):
+        from app.services.llm_client import probe_model
+
+        base = OpenAICompatibleClient("https://llm.example.com/v1", FAKE_KEY, "", retries=0)
+        tool = {
+            "choices": [
+                {
+                    "message": {"tool_calls": [{"id": "c1", "function": {"name": "get_price", "arguments": '{"symbol": "GP"}'}}]},
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+        good_json = {"choices": [{"message": {"content": '```json\n{"ok": true}\n```'}, "finish_reason": "stop"}]}
+        empty = {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}
+        with mock.patch.object(base, "_post", side_effect=[tool, good_json]):
+            self.assertIsNone(probe_model(base, "m"))
+        with mock.patch.object(base, "_post", side_effect=[tool, empty]):
+            self.assertIn("finish_reason length", probe_model(base, "m"))
+        with mock.patch.object(base, "_post", side_effect=[empty]):
+            self.assertIn("no get_price tool call", probe_model(base, "m"))
+        with mock.patch.object(base, "_post", side_effect=LLMError("403 not allowed", 403, False)):
+            self.assertIn("403", probe_model(base, "m"))
