@@ -93,10 +93,10 @@ def _cached_get(path: str, params: tuple, data_key: tuple, timeout: int):
     return call("GET", path, params=list(params) or None, timeout=timeout)
 
 
-def market_get(path: str, params: dict | None = None, timeout: int = 120):
+def market_get(path: str, params: dict | None = None, timeout: int = 120, quiet: bool = False):
     """GET a market-wide answer (overview, sectors, price board...) that is the same for every visitor: one backend
-    call per parameter set and data version, shared by all sessions. Errors are shown, not cached. Returns None on
-    failure, like guard()."""
+    call per parameter set and data version, shared by all sessions. Errors are shown (or, with `quiet`, skipped), not
+    cached. Returns None on failure, like guard()."""
     key = _data_key(_shared_data_status())
     flat = []
     for k, v in sorted((params or {}).items()):
@@ -105,8 +105,16 @@ def market_get(path: str, params: dict | None = None, timeout: int = 120):
         for item in v if isinstance(v, (list, tuple)) else [v]:
             flat.append((k, item))
     if key is None:
-        return guard(call, "GET", path, params=flat or None, timeout=timeout)
-    return guard(_cached_get, path, tuple(flat), key, timeout)
+        fn, args = call, ("GET", path)
+        kwargs = {"params": flat or None, "timeout": timeout}
+    else:
+        fn, args, kwargs = _cached_get, (path, tuple(flat), key, timeout), {}
+    if quiet:
+        try:
+            return fn(*args, **kwargs)
+        except ApiError:
+            return None
+    return guard(fn, *args, **kwargs)
 
 
 def refresh_sidebar():

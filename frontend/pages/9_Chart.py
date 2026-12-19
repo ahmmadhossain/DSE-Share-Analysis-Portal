@@ -2,8 +2,10 @@ from datetime import date
 
 import lwchart
 import streamlit as st
-from api import call, tickers_with_banner
+from api import call, market_get, tickers_with_banner
 from auth import require_login
+from chart_default import BOARD_PARAMS, default_symbol, pick_note
+from i18n import lang
 from seasonality import render as render_seasonality
 from tv_charts import interactive_chart
 
@@ -36,10 +38,21 @@ ENGINE = {
 
 labels = {t["symbol"]: f"{t['symbol']}  ·  {t.get('name') or t['sector'] or 'Unknown sector'}" for t in data["tickers"]}
 symbols = list(labels)
-wanted = st.query_params.get("symbol", "GP")
+wanted = st.query_params.get("symbol")
+if wanted is None:
+    # Opened from the menu: start on the day's top category A gainer, from the cached price board (one shared call per
+    # data version). A ?symbol= link from another page always wins.
+    board = market_get("/api/v1/market/price-board", BOARD_PARAMS, quiet=True)
+    wanted, pick = default_symbol(board, symbols)
+    st.session_state["chart_auto"] = {"symbol": wanted, "pick": pick, "as_of": (board or {}).get("as_of")}
+elif (st.session_state.get("chart_auto") or {}).get("symbol") != wanted:
+    st.session_state.pop("chart_auto", None)  # the share came from a link or was picked by hand
 c1, c2, c3, c4 = st.columns([3, 2, 2, 2])
 symbol = c1.selectbox("Share (type to search)", symbols, index=symbols.index(wanted) if wanted in symbols else 0, format_func=labels.get)
 st.query_params["symbol"] = symbol  # the address bar now links straight to this share
+auto = st.session_state.get("chart_auto") or {}
+if auto.get("pick") and auto.get("symbol") == symbol:
+    st.caption(pick_note(auto["pick"], auto.get("as_of"), lang()))
 tf = c2.segmented_control("Timeframe", list(TF), format_func=TF.get, default="D") or "D"
 history = c3.selectbox("History", list(HISTORY), index=1, help="Bars loaded; zoom and pan inside them")
 adjusted = (
