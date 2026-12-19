@@ -223,11 +223,16 @@ SCAN_WAIT_S = float(os.getenv("SCAN_WAIT_S", "20"))  # a visitor waits this long
 RESPONSES = ResultCache(int(os.getenv("ANALYSIS_CACHE_ENTRIES", "1024")))  # shaped API answers (analysis, chart)
 
 
+CLEAR_HOOKS: list = []  # other caches of computed answers (app.http_cache) register their clear() here
+
+
 def clear_signal_cache() -> None:
     with _CACHE_LOCK:
         _CACHE.clear()
     _SCANS.clear()
     RESPONSES.clear()
+    for hook in CLEAR_HOOKS:
+        hook()
 
 
 def data_key(conn: sqlite3.Connection) -> tuple:
